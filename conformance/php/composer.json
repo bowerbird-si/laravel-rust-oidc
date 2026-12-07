@@ -1,0 +1,13 @@
+{
+    "name": "bowerbird-si/laravel-rust-oidc-conformance",
+    "description": "The PHP oracle for laravel-rust-oidc's conformance fixtures.",
+    "type": "project",
+    "license": "MIT",
+    "require": {
+        "php": "^8.4",
+        "kovah/laravel-socialite-oidc": "v0.8.0"
+    },
+    "config": {
+        "sort-packages": true
+    }
+}
