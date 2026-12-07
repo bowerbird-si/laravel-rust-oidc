@@ -24,10 +24,10 @@ use laravel_rust_oidc::{AuthorizationState, LogoutParams, OidcClient, OidcError,
 async fn start_login(
     client: &OidcClient,
     save_state: impl FnOnce(AuthorizationState),
-) -> laravel_rust_oidc::Result<url::Url> {
+) -> laravel_rust_oidc::Result<String> {
     let auth = client.authorization_url(&[]).await?;
     save_state(auth.state);
-    Ok(auth.url)
+    Ok(auth.url.to_string())
 }
 
 /// Step 2: callback handler — read `code` and `state` from the incoming query string, consume
@@ -43,17 +43,23 @@ async fn handle_callback(
         .exchange_code(callback_code, callback_state, &saved_state)
         .await?;
 
-    // Extract typed fields or nested claims, or build an RP-Initiated Logout URL later:
+    // Extract typed fields or nested claims:
     let _roles = user.claim_string_list("realm_access.roles");
-    let _logout = client
+    Ok(user)
+}
+
+/// Optional step 3: build an RP-Initiated Logout URL when the provider advertises `end_session_endpoint`.
+async fn build_logout_redirect(client: &OidcClient, user: &OidcUser) -> Option<String> {
+    client
         .logout_url(&LogoutParams {
             id_token_hint: user.tokens.id_token.as_deref(),
             post_logout_redirect_uri: Some("https://app.example.com/"),
             client_id: None,
             state: None,
         })
-        .await?;
-    Ok(user)
+        .await
+        .ok()
+        .map(|url| url.to_string())
 }
 ```
 

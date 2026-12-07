@@ -823,6 +823,77 @@ async fn discovery_issuer_mismatch_and_userinfo_sub_mismatch_and_signed_userinfo
         claims.get("email").and_then(Value::as_str),
         Some("signed@example.com")
     );
+
+    // Signed application/jwt UserInfo multi-audience enforcement:
+    // 1) rejected by default (single-audience default & untrusted extra aud)
+    let multi_aud_ui = sign_ed25519(
+        &kp,
+        json!({"alg": "EdDSA", "kid": "ui-1"}),
+        json!({
+            "iss": "https://idp.example.com",
+            "aud": ["client-app", "partner-app"],
+            "sub": "user-42",
+            "email": "signed@example.com"
+        }),
+    );
+    let make_ui_resp = || HttpResponse {
+        status: 200,
+        headers: vec![("content-type".to_owned(), "application/jwt".to_owned())],
+        body: multi_aud_ui.clone().into_bytes(),
+    };
+    let (default_client, _) = make_client(make_ui_resp());
+    assert!(matches!(
+        default_client
+            .fetch_userinfo("secret-access-token", "user-42")
+            .await,
+        Err(OidcError::UserInfoFailed(_))
+    ));
+
+    // 2) rejected when `require_single_audience = false` but extra audience is unlisted
+    let mut multi_cfg = OidcClientConfig::new(
+        "https://idp.example.com",
+        "client-app",
+        "secret",
+        "https://app.example.com/cb",
+    );
+    multi_cfg.discover = false;
+    multi_cfg.authorization_endpoint = Some("https://idp.example.com/auth".to_owned());
+    multi_cfg.token_endpoint = Some("https://idp.example.com/token".to_owned());
+    multi_cfg.userinfo_endpoint = Some("https://idp.example.com/userinfo".to_owned());
+    multi_cfg.allowed_algorithms = vec![SigningAlgorithm::EdDsa];
+    multi_cfg.static_keys = vec![key.clone()];
+    multi_cfg.require_single_audience = false;
+    let unlisted_client = OidcClient::with_transport(
+        multi_cfg.clone(),
+        StaticTransport {
+            response: make_ui_resp(),
+            seen: Arc::new(Mutex::new(Vec::new())),
+        },
+    )
+    .unwrap_or_else(|e| panic!("{e}"));
+    assert!(matches!(
+        unlisted_client
+            .fetch_userinfo("secret-access-token", "user-42")
+            .await,
+        Err(OidcError::UserInfoFailed(_))
+    ));
+
+    // 3) accepted only when extra audience is explicitly in `trusted_audiences`
+    multi_cfg.trusted_audiences = vec!["partner-app".to_owned()];
+    let trusted_client = OidcClient::with_transport(
+        multi_cfg,
+        StaticTransport {
+            response: make_ui_resp(),
+            seen: Arc::new(Mutex::new(Vec::new())),
+        },
+    )
+    .unwrap_or_else(|e| panic!("{e}"));
+    assert!(
+        trusted_client
+            .fetch_userinfo("secret-access-token", "user-42")
+            .await
+            .is_ok()
+    );
 }
 
 #[test]

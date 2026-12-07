@@ -232,6 +232,12 @@ fn non_id_token_typ_values_are_rejected_for_id_tokens_only() {
             "typ {typ} is an ID token"
         );
     }
+    // Explicit JSON `null` for `typ` must be rejected (only an absent `typ` member is allowed).
+    let null_typ = sign_ed(&kp, &json!({"alg": "EdDSA", "typ": null}), &claims());
+    assert!(matches!(
+        verify_id_token(&null_typ, &keys, &o),
+        Err(OidcError::InvalidToken(_))
+    ));
 }
 
 #[test]
@@ -962,6 +968,25 @@ fn userinfo_merge_clears_email_verified_when_email_changes_without_status() {
     assert_eq!(user.email_verified, None);
     assert!(!user.raw.contains_key("email_verified"));
 
+    // UserInfo supplies a different email with a non-boolean `email_verified`: both typed and raw
+    // flags MUST be cleared so they never disagree.
+    let ui_malformed = json!({
+        "sub": "u-1",
+        "email": "spoofed@example.com",
+        "email_verified": "true",
+        "phone_number": "+15550001111",
+        "phone_number_verified": 1
+    })
+    .as_object()
+    .cloned()
+    .unwrap_or_default();
+    user.merge_userinfo(ui_malformed)
+        .unwrap_or_else(|e| panic!("{e}"));
+    assert_eq!(user.email.as_deref(), Some("spoofed@example.com"));
+    assert_eq!(user.email_verified, None);
+    assert!(!user.raw.contains_key("email_verified"));
+    assert!(!user.raw.contains_key("phone_number_verified"));
+
     // UserInfo supplies a new email WITH explicit `email_verified: true`: honored.
     let ui2 = json!({
         "sub": "u-1",
@@ -1053,6 +1078,27 @@ async fn caller_supplied_state_enforces_nonce_pkce_s256_and_rejects_endpoint_que
         Some("E9Melhoa2OwvFrEMTJguCHaoeK1t8URWbuGJSstw-cM")
     );
 
+    // Direct `build_authorization_url` rejects non-SHA-256 precomputed `S256` challenges.
+    let bogus_pkce = AuthorizationState {
+        state: "s-1".to_owned(),
+        nonce: Some("n-1".to_owned()),
+        code_verifier: None,
+        code_challenge: Some("not-a-32-byte-digest".to_owned()),
+        code_challenge_method: Some("S256".to_owned()),
+    };
+    let ok_auth_url = url::Url::parse("https://idp.example.com/authorize").unwrap_or_else(|e| panic!("{e}"));
+    assert!(matches!(
+        laravel_rust_oidc_core::build_authorization_url(
+            &ok_auth_url,
+            CLIENT,
+            "https://app.example.com/cb",
+            &["openid".to_owned()],
+            &bogus_pkce,
+            &[],
+        ),
+        Err(OidcError::Configuration(_))
+    ));
+
     // Endpoint queries containing managed protocol names are rejected.
     let dup_auth_url = url::Url::parse("https://idp.example.com/authorize?tenant=a&state=injected")
         .unwrap_or_else(|e| panic!("{e}"));
@@ -1140,8 +1186,15 @@ async fn lower_level_entry_points_enforce_https_clock_skew_token_type_and_userin
             .unwrap_or_else(|e| panic!("{e}"));
     assert!(ok_client.exchange_code("code-1", "state-1", &st).await.is_ok());
 
-    // 4. UserInfo rejects unrecognized or missing Content-Type.
-    for bad_ct in [None, Some("text/html"), Some("text/plain")] {
+    // 4. UserInfo rejects unrecognized, malformed (`+json`, `/+json`, `text/html+json`), or missing Content-Type.
+    for bad_ct in [
+        None,
+        Some("text/html"),
+        Some("text/plain"),
+        Some("+json"),
+        Some("application/+json"),
+        Some("text/foo+json"),
+    ] {
         let headers = bad_ct
             .map(|ct| vec![("content-type".to_owned(), ct.to_owned())])
             .unwrap_or_default();
@@ -1201,6 +1254,43 @@ async fn concurrent_discovery_failures_coalesce_and_jwks_rotation_works_with_unl
         ));
     }
     assert_eq!(disc_calls.load(Ordering::SeqCst), 1);
+
+    // 1b. Concurrent discovery successes with `discovery_cache_ttl = Duration::ZERO` still return
+    //     `Ok` to every waiting caller (instead of reporting `DiscoveryFailed`).
+    let mut zero_ttl_cfg = client_config();
+    zero_ttl_cfg.discovery_cache_ttl = Duration::ZERO;
+    struct SlowOkDiscoveryTransport {
+        calls: Arc<AtomicUsize>,
+    }
+    impl HttpTransport for SlowOkDiscoveryTransport {
+        fn send<'a>(&'a self, _req: HttpRequest) -> HttpFuture<'a> {
+            let calls = Arc::clone(&self.calls);
+            Box::pin(async move {
+                calls.fetch_add(1, Ordering::SeqCst);
+                tokio::time::sleep(Duration::from_millis(80)).await;
+                Ok(json_response(discovery_json()))
+            })
+        }
+    }
+    let ok_disc_calls = Arc::new(AtomicUsize::new(0));
+    let zero_client = Arc::new(
+        OidcClient::with_transport(
+            zero_ttl_cfg,
+            SlowOkDiscoveryTransport {
+                calls: Arc::clone(&ok_disc_calls),
+            },
+        )
+        .unwrap_or_else(|e| panic!("{e}")),
+    );
+    let mut ok_tasks = Vec::new();
+    for _ in 0..8 {
+        let client = Arc::clone(&zero_client);
+        ok_tasks.push(tokio::spawn(async move { client.discover().await }));
+    }
+    for task in ok_tasks {
+        assert!(task.await.unwrap_or_else(|e| panic!("{e}")).is_ok());
+    }
+    assert_eq!(ok_disc_calls.load(Ordering::SeqCst), 1);
 
     // 2. Unlabelled key in remote JWKS does NOT suppress rotation recovery on unknown `kid`,
     //    and signed `application/jwt` UserInfo shares the same rotation recovery path.

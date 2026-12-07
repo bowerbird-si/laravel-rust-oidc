@@ -146,17 +146,17 @@ impl OidcUser {
         ];
 
         // Track paired verification flags so changing `email` (or `phone_number`) via UserInfo
-        // without supplying a new verification status never carries over the old `*_verified` flag
-        // to an unverified address.
+        // without supplying a valid boolean verification status never carries over the old flag
+        // or leaves a non-boolean value in `raw` that disagrees with the typed field.
         let previous_email = self.email.clone();
         let userinfo_has_email = userinfo.contains_key("email");
-        let userinfo_has_email_verified = userinfo.get("email_verified").is_some_and(|v| !v.is_null());
+        let userinfo_has_valid_email_verified = userinfo.get("email_verified").is_some_and(Value::is_boolean);
 
         let previous_phone = non_empty_string(&self.raw, "phone_number");
         let userinfo_has_phone = userinfo.contains_key("phone_number");
-        let userinfo_has_phone_verified = userinfo
+        let userinfo_has_valid_phone_verified = userinfo
             .get("phone_number_verified")
-            .is_some_and(|v| !v.is_null());
+            .is_some_and(Value::is_boolean);
 
         for (key, value) in userinfo {
             if !PROTECTED_ID_CLAIMS.contains(&key.as_str()) {
@@ -165,11 +165,18 @@ impl OidcUser {
         }
 
         let new_email = non_empty_string(&self.raw, "email");
-        if userinfo_has_email && new_email != previous_email && !userinfo_has_email_verified {
+        if (userinfo_has_email && new_email != previous_email && !userinfo_has_valid_email_verified)
+            || self.raw.get("email_verified").is_some_and(|v| !v.is_boolean())
+        {
             self.raw.remove("email_verified");
         }
         let new_phone = non_empty_string(&self.raw, "phone_number");
-        if userinfo_has_phone && new_phone != previous_phone && !userinfo_has_phone_verified {
+        if (userinfo_has_phone && new_phone != previous_phone && !userinfo_has_valid_phone_verified)
+            || self
+                .raw
+                .get("phone_number_verified")
+                .is_some_and(|v| !v.is_boolean())
+        {
             self.raw.remove("phone_number_verified");
         }
 

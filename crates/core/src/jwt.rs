@@ -348,7 +348,7 @@ pub fn verify_jws_signature(
     };
 
     let typ = match header_obj.get("typ") {
-        None | Some(Value::Null) => None,
+        None => None,
         Some(Value::String(s)) => Some(s.clone()),
         Some(_) => {
             return Err(OidcError::InvalidToken(

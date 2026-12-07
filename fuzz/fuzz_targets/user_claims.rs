@@ -46,7 +46,7 @@ fuzz_target!(|data: &[u8]| {
         let sub_before = user.sub.clone();
         let email_before = user.email.clone();
         let info_has_email = info.contains_key("email");
-        let info_has_ev = info.get("email_verified").is_some_and(|v| !v.is_null());
+        let info_has_ev = info.get("email_verified").is_some_and(Value::is_boolean);
         let protected: Vec<(String, Option<Value>)> = [
             "iss", "sub", "aud", "azp", "exp", "iat", "nbf", "nonce", "at_hash",
         ]
@@ -58,6 +58,9 @@ fuzz_target!(|data: &[u8]| {
             if info_has_email && user.email != email_before && !info_has_ev {
                 assert_eq!(user.email_verified, None);
                 assert!(!user.raw.contains_key("email_verified"));
+            }
+            if let Some(ev) = user.raw.get("email_verified") {
+                assert!(ev.is_boolean(), "non-boolean email_verified survived in raw");
             }
             for (key, before) in protected {
                 assert_eq!(

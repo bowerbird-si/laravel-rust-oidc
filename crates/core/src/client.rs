@@ -272,6 +272,7 @@ struct CachedDiscovery {
 struct DiscoveryCacheState {
     entry: Option<CachedDiscovery>,
     last_attempt: Option<Instant>,
+    last_attempt_succeeded: bool,
 }
 
 #[derive(Debug, Clone)]
@@ -349,33 +350,42 @@ impl<T: HttpTransport> OidcClient<T> {
             return Ok(document);
         }
 
-        // Single-flight: concurrent callers wait for one fetch and share its success or failure.
+        // Single-flight: concurrent callers wait for one fetch and share its success or failure,
+        // even when `discovery_cache_ttl` is `Duration::ZERO`.
         let waited_from = Instant::now();
         let _refresh = self.discovery_refresh.lock().await;
         if let Some(document) = self.cached_discovery().await {
             return Ok(document);
         }
-        if self
-            .discovery_cache
-            .read()
-            .await
-            .last_attempt
-            .is_some_and(|attempt| attempt >= waited_from)
         {
-            return Err(OidcError::DiscoveryFailed(
-                "a concurrent discovery fetch failed".to_owned(),
-            ));
+            let guard = self.discovery_cache.read().await;
+            if guard.last_attempt.is_some_and(|attempt| attempt >= waited_from) {
+                if guard.last_attempt_succeeded
+                    && let Some(ref cached) = guard.entry
+                {
+                    return Ok(cached.document.clone());
+                }
+                return Err(OidcError::DiscoveryFailed(
+                    "a concurrent discovery fetch failed".to_owned(),
+                ));
+            }
         }
 
         let result = self.fetch_discovery_uncached().await;
         let now = Instant::now();
         let mut guard = self.discovery_cache.write().await;
         guard.last_attempt = Some(now);
-        if let Ok(ref document) = result {
-            guard.entry = Some(CachedDiscovery {
-                document: document.clone(),
-                fetched_at: now,
-            });
+        match result {
+            Ok(ref document) => {
+                guard.last_attempt_succeeded = true;
+                guard.entry = Some(CachedDiscovery {
+                    document: document.clone(),
+                    fetched_at: now,
+                });
+            }
+            Err(_) => {
+                guard.last_attempt_succeeded = false;
+            }
         }
         result
     }
@@ -657,19 +667,27 @@ impl<T: HttpTransport> OidcClient<T> {
 
                 let waited_from = Instant::now();
                 let _refresh = self.jwks_cache.lock_refresh().await;
-
-                // Another caller finished a refresh while this one waited: use its keys (or its
-                // failure) instead of fetching again.
-                if self
+                let refreshed_while_waiting = self
                     .jwks_cache
                     .last_attempt()
                     .await
-                    .is_some_and(|attempt| attempt >= waited_from)
-                {
-                    let fresh = self.jwks_cache.get_fresh().await.ok_or_else(|| {
-                        OidcError::JwksFailed("a concurrent JWKS refresh failed".to_owned())
-                    })?;
-                    return verify(&fresh);
+                    .is_some_and(|attempt| attempt >= waited_from);
+
+                // Always re-check the latest cached keys under the refresh lock first: another
+                // caller may have finished a refresh just before we recorded `waited_from`.
+                if let Some(latest) = self.jwks_cache.get_fresh().await {
+                    match verify(&latest) {
+                        Ok(verified) => return Ok(verified),
+                        Err(OidcError::UnknownKeyId(_)) if refreshed_while_waiting => {
+                            return Err(OidcError::UnknownKeyId(kid));
+                        }
+                        Err(OidcError::UnknownKeyId(_)) => {}
+                        Err(other) => return Err(other),
+                    }
+                } else if refreshed_while_waiting {
+                    return Err(OidcError::JwksFailed(
+                        "a concurrent JWKS refresh failed".to_owned(),
+                    ));
                 }
 
                 if !self.jwks_cache.can_force_refresh().await {
@@ -911,7 +929,7 @@ impl<T: HttpTransport> OidcClient<T> {
                 &self.config.trusted_audiences,
             )?;
             payload
-        } else if content_type == "application/json" || content_type.ends_with("+json") {
+        } else if is_json_media_type(&content_type) {
             let value: Value = serde_json::from_slice(&response.body)
                 .map_err(|err| OidcError::UserInfoFailed(format!("invalid UserInfo JSON: {err}")))?;
             value.as_object().cloned().ok_or_else(|| {
@@ -1003,4 +1021,43 @@ fn validate_signed_userinfo_claims(
     }
 
     Ok(())
+}
+
+/// Validates RFC 9110 `application/json` or `application/<token>+json` media types (rejecting
+/// bare `+json`, missing type/subtype, or non-application types).
+fn is_json_media_type(media_type: &str) -> bool {
+    let Some((ty, subtype)) = media_type.split_once('/') else {
+        return false;
+    };
+    if ty != "application" || subtype.contains('/') {
+        return false;
+    }
+    if subtype == "json" {
+        return true;
+    }
+    let Some(prefix) = subtype.strip_suffix("+json") else {
+        return false;
+    };
+    !prefix.is_empty() && prefix.bytes().all(is_http_tchar)
+}
+
+fn is_http_tchar(b: u8) -> bool {
+    b.is_ascii_alphanumeric()
+        || matches!(
+            b,
+            b'!' | b'#'
+                | b'$'
+                | b'%'
+                | b'&'
+                | b'\''
+                | b'*'
+                | b'+'
+                | b'-'
+                | b'.'
+                | b'^'
+                | b'_'
+                | b'`'
+                | b'|'
+                | b'~'
+        )
 }

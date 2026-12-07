@@ -280,7 +280,18 @@ pub fn build_authorization_url(
             }
             Some((derived, "S256"))
         }
-        (None, Some(challenge), Some("S256")) if !challenge.is_empty() => {
+        (None, Some(challenge), Some("S256")) => {
+            let decoded = URL_SAFE_NO_PAD.decode(challenge.as_bytes()).map_err(|_| {
+                OidcError::Configuration(
+                    "PKCE `code_challenge` must be a canonical base64url-encoded 32-byte SHA-256 digest"
+                        .to_owned(),
+                )
+            })?;
+            if decoded.len() != 32 {
+                return Err(OidcError::Configuration(
+                    "PKCE `code_challenge` must decode to exactly 32 bytes for `S256`".to_owned(),
+                ));
+            }
             Some((challenge.to_owned(), "S256"))
         }
         (None, _, Some(method)) if method != "S256" => {
