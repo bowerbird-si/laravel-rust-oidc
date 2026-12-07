@@ -182,6 +182,22 @@ pub(crate) async fn exchange_authorization_code<T: HttpTransport>(
         ));
     }
 
+    // OIDC Core §3.1.3.3 & RFC 6749 §7.1: `token_type` is required and must be `Bearer`
+    // (case-insensitive) because UserInfo presents the access token as a Bearer credential.
+    match token_response.token_type.as_deref() {
+        Some(tt) if tt.eq_ignore_ascii_case("bearer") => {}
+        Some(other) => {
+            return Err(OidcError::InvalidToken(format!(
+                "unsupported token_type `{other}`; expected `Bearer`"
+            )));
+        }
+        None => {
+            return Err(OidcError::InvalidToken(
+                "token response missing required `token_type`".to_owned(),
+            ));
+        }
+    }
+
     Ok(token_response)
 }
 

@@ -209,6 +209,10 @@ fn non_id_token_typ_values_are_rejected_for_id_tokens_only() {
         "logout+jwt",
         "secevent+jwt",
         "dpop+jwt",
+        "oauth-authz-req+jwt",
+        "application/vc+jwt",
+        "custom-type",
+        "",
     ] {
         let token = sign_ed(&kp, &json!({"alg": "EdDSA", "typ": typ}), &claims());
         assert!(
@@ -221,7 +225,7 @@ fn non_id_token_typ_values_are_rejected_for_id_tokens_only() {
         // The raw JWS verifier (used for signed UserInfo) does not interpret `typ`.
         assert!(verify_jws_signature(&token, &keys, &[SigningAlgorithm::EdDsa], 65_536).is_ok());
     }
-    for typ in ["JWT", "jwt", "application/jwt"] {
+    for typ in ["JWT", "jwt", "application/jwt", "application/JWT"] {
         let token = sign_ed(&kp, &json!({"alg": "EdDSA", "typ": typ}), &claims());
         assert!(
             verify_id_token(&token, &keys, &o).is_ok(),
@@ -477,9 +481,26 @@ fn claim_validation_edge_cases() {
     ));
     let mut multi = with("aud", json!([CLIENT, "other"]));
     multi["azp"] = json!(CLIENT);
-    assert!(verify_claims(&multi).is_ok());
-    multi["azp"] = json!("other");
+    // Default options reject additional untrusted audiences.
     assert!(matches!(verify_claims(&multi), Err(OidcError::InvalidClaims(_))));
+    // Allowing multi-audience without listing "other" in `trusted_audiences` still rejects.
+    let kp = ed25519();
+    let keys = [key_from(&ed_jwk(&kp, "k"))];
+    let multi_tok = sign_ed(&kp, &json!({"alg": "EdDSA"}), &multi);
+    let mut multi_opts = opts(vec![SigningAlgorithm::EdDsa]);
+    multi_opts.require_single_audience = false;
+    assert!(matches!(
+        verify_id_token(&multi_tok, &keys, &multi_opts),
+        Err(OidcError::InvalidClaims(_))
+    ));
+    multi_opts.trusted_audiences = vec!["other".to_owned()];
+    assert!(verify_id_token(&multi_tok, &keys, &multi_opts).is_ok());
+    multi["azp"] = json!("other");
+    let bad_azp_tok = sign_ed(&kp, &json!({"alg": "EdDSA"}), &multi);
+    assert!(matches!(
+        verify_id_token(&bad_azp_tok, &keys, &multi_opts),
+        Err(OidcError::InvalidClaims(_))
+    ));
     assert!(matches!(
         verify_claims(&with("azp", json!("other"))),
         Err(OidcError::InvalidClaims(_))
@@ -874,4 +895,400 @@ fn http_request_and_response_debug_never_show_credentials_or_bodies() {
     assert!(
         !debug.contains("nonce-s3cret") && !debug.contains("verifier-s3cret") && !debug.contains("state-1")
     );
+
+    // ValidationOptions, LogoutParams, AuthorizationRequest, and UnsafeUrl errors redact secrets.
+    let mut vo = opts(vec![SigningAlgorithm::EdDsa]);
+    vo.expected_nonce = Some("nonce-top-secret".to_owned());
+    vo.access_token = Some("access-top-secret".to_owned());
+    let vo_dbg = format!("{vo:?}");
+    assert!(!vo_dbg.contains("nonce-top-secret") && !vo_dbg.contains("access-top-secret"));
+
+    let lp = LogoutParams {
+        id_token_hint: Some("id-hint-top-secret"),
+        post_logout_redirect_uri: Some("https://app.example.com/"),
+        client_id: Some("client-app"),
+        state: Some("logout-state-secret"),
+    };
+    let lp_dbg = format!("{lp:?}");
+    assert!(!lp_dbg.contains("id-hint-top-secret") && !lp_dbg.contains("logout-state-secret"));
+
+    let auth_req = laravel_rust_oidc_core::AuthorizationRequest {
+        url: url::Url::parse("https://idp.example.com/authorize?state=st-secret&nonce=n-secret")
+            .unwrap_or_else(|e| panic!("{e}")),
+        state,
+    };
+    let ar_dbg = format!("{auth_req:?}");
+    assert!(!ar_dbg.contains("st-secret") && !ar_dbg.contains("n-secret"));
+    assert!(ar_dbg.contains("https://idp.example.com/authorize"));
+
+    let cred_err = laravel_rust_oidc_core::validate_endpoint_url(
+        "https://alice:pw-top-secret@idp.example.com/token?secret=q-secret",
+        false,
+    )
+    .err()
+    .map(|e| e.to_string())
+    .unwrap_or_default();
+    assert!(
+        !cred_err.contains("pw-top-secret") && !cred_err.contains("q-secret") && !cred_err.contains("alice")
+    );
+}
+
+#[test]
+fn userinfo_merge_clears_email_verified_when_email_changes_without_status() {
+    let raw = json!({
+        "sub": "u-1",
+        "email": "old@example.com",
+        "email_verified": true
+    })
+    .as_object()
+    .cloned()
+    .unwrap_or_default();
+    let mut user =
+        laravel_rust_oidc_core::OidcUser::from_claims(raw, laravel_rust_oidc_core::OidcTokens::default())
+            .unwrap_or_else(|e| panic!("{e}"));
+    assert_eq!(user.email.as_deref(), Some("old@example.com"));
+    assert_eq!(user.email_verified, Some(true));
+
+    // UserInfo supplies a different email without `email_verified`: old flag MUST be cleared.
+    let ui = json!({
+        "sub": "u-1",
+        "email": "new@example.com"
+    })
+    .as_object()
+    .cloned()
+    .unwrap_or_default();
+    user.merge_userinfo(ui).unwrap_or_else(|e| panic!("{e}"));
+    assert_eq!(user.email.as_deref(), Some("new@example.com"));
+    assert_eq!(user.email_verified, None);
+    assert!(!user.raw.contains_key("email_verified"));
+
+    // UserInfo supplies a new email WITH explicit `email_verified: true`: honored.
+    let ui2 = json!({
+        "sub": "u-1",
+        "email": "verified@example.com",
+        "email_verified": true
+    })
+    .as_object()
+    .cloned()
+    .unwrap_or_default();
+    user.merge_userinfo(ui2).unwrap_or_else(|e| panic!("{e}"));
+    assert_eq!(user.email.as_deref(), Some("verified@example.com"));
+    assert_eq!(user.email_verified, Some(true));
+
+    // UserInfo keeps the SAME email without `email_verified`: verification preserved.
+    let ui3 = json!({
+        "sub": "u-1",
+        "email": "verified@example.com",
+        "name": "Ada"
+    })
+    .as_object()
+    .cloned()
+    .unwrap_or_default();
+    user.merge_userinfo(ui3).unwrap_or_else(|e| panic!("{e}"));
+    assert_eq!(user.email_verified, Some(true));
+}
+
+#[tokio::test]
+async fn caller_supplied_state_enforces_nonce_pkce_s256_and_rejects_endpoint_query_collisions() {
+    let transport = CountingTransport::new(String::new());
+    let calls = Arc::clone(&transport.calls);
+    let client = OidcClient::with_transport(client_config(), transport).unwrap_or_else(|e| panic!("{e}"));
+
+    let valid_verifier = "dBjftJeZ4CVP-mB92K27uhbUJU1p1r_wW1gFWFOEjXk";
+    // Missing verifier when uses_pkce=true fails BEFORE discovery.
+    let missing_pkce = AuthorizationState {
+        state: "s-1".to_owned(),
+        nonce: Some("n-1".to_owned()),
+        code_verifier: None,
+        code_challenge: None,
+        code_challenge_method: None,
+    };
+    assert!(matches!(
+        client.authorization_url_with_state(missing_pkce, &[]).await,
+        Err(OidcError::Configuration(_))
+    ));
+
+    // Weak `plain` method fails BEFORE discovery.
+    let plain_pkce = AuthorizationState {
+        state: "s-1".to_owned(),
+        nonce: Some("n-1".to_owned()),
+        code_verifier: Some(valid_verifier.to_owned()),
+        code_challenge: Some(valid_verifier.to_owned()),
+        code_challenge_method: Some("plain".to_owned()),
+    };
+    assert!(matches!(
+        client.authorization_url_with_state(plain_pkce, &[]).await,
+        Err(OidcError::Configuration(_))
+    ));
+
+    // Missing nonce when uses_nonce=true fails BEFORE discovery.
+    let missing_nonce = AuthorizationState {
+        state: "s-1".to_owned(),
+        nonce: None,
+        code_verifier: Some(valid_verifier.to_owned()),
+        code_challenge: None,
+        code_challenge_method: None,
+    };
+    assert!(matches!(
+        client.authorization_url_with_state(missing_nonce, &[]).await,
+        Err(OidcError::Configuration(_))
+    ));
+    assert_eq!(calls.load(Ordering::SeqCst), 0);
+
+    // Valid verifier with omitted challenge/method derives S256 automatically.
+    let derived_state = AuthorizationState {
+        state: "s-1".to_owned(),
+        nonce: Some("n-1".to_owned()),
+        code_verifier: Some(valid_verifier.to_owned()),
+        code_challenge: None,
+        code_challenge_method: None,
+    };
+    let req = client
+        .authorization_url_with_state(derived_state, &[])
+        .await
+        .unwrap_or_else(|e| panic!("{e}"));
+    assert_eq!(req.state.code_challenge_method.as_deref(), Some("S256"));
+    assert_eq!(
+        req.state.code_challenge.as_deref(),
+        Some("E9Melhoa2OwvFrEMTJguCHaoeK1t8URWbuGJSstw-cM")
+    );
+
+    // Endpoint queries containing managed protocol names are rejected.
+    let dup_auth_url = url::Url::parse("https://idp.example.com/authorize?tenant=a&state=injected")
+        .unwrap_or_else(|e| panic!("{e}"));
+    assert!(matches!(
+        laravel_rust_oidc_core::build_authorization_url(
+            &dup_auth_url,
+            CLIENT,
+            "https://app.example.com/cb",
+            &["openid".to_owned()],
+            &req.state,
+            &[],
+        ),
+        Err(OidcError::Configuration(_))
+    ));
+    assert!(matches!(
+        build_logout_url(
+            "https://idp.example.com/logout?post_logout_redirect_uri=https://evil.example.com/",
+            &LogoutParams::default(),
+            false,
+        ),
+        Err(OidcError::Configuration(_))
+    ));
+}
+
+#[tokio::test]
+async fn lower_level_entry_points_enforce_https_clock_skew_token_type_and_userinfo_content_type() {
+    // 1. Direct ReqwestTransport rejects plain http:// by default.
+    let transport = laravel_rust_oidc_core::ReqwestTransport::new().unwrap_or_else(|e| panic!("{e}"));
+    let err = transport
+        .send(HttpRequest {
+            method: HttpMethod::Get,
+            url: url::Url::parse("http://127.0.0.1:9/test").unwrap_or_else(|e| panic!("{e}")),
+            headers: Vec::new(),
+            body: None,
+        })
+        .await;
+    assert!(matches!(err, Err(OidcError::UnsafeUrl(_))));
+
+    // 2. Direct verify_id_token enforces MAX_CLOCK_SKEW (10 minutes).
+    let kp = ed25519();
+    let keys = [key_from(&ed_jwk(&kp, "k"))];
+    let tok = sign_ed(&kp, &json!({"alg": "EdDSA"}), &claims());
+    let mut bad_opts = opts(vec![SigningAlgorithm::EdDsa]);
+    bad_opts.clock_skew = Duration::from_secs(601);
+    assert!(matches!(
+        verify_id_token(&tok, &keys, &bad_opts),
+        Err(OidcError::Configuration(_))
+    ));
+
+    // 3. Token exchange rejects missing or non-Bearer token_type, accepts case-insensitive bearer.
+    struct FixedResponseTransport(HttpResponse);
+    impl HttpTransport for FixedResponseTransport {
+        fn send<'a>(&'a self, _req: HttpRequest) -> HttpFuture<'a> {
+            let resp = self.0.clone();
+            Box::pin(async move { Ok(resp) })
+        }
+    }
+    let mut cfg = client_config();
+    cfg.discover = false;
+    cfg.authorization_endpoint = Some("https://idp.example.com/auth".to_owned());
+    cfg.token_endpoint = Some("https://idp.example.com/token".to_owned());
+    cfg.userinfo_endpoint = Some("https://idp.example.com/userinfo".to_owned());
+    cfg.static_keys = vec![key_from(&ed_jwk(&kp, "k"))];
+    let st = saved_state(Some("n-1"), Some("dBjftJeZ4CVP-mB92K27uhbUJU1p1r_wW1gFWFOEjXk"));
+
+    for bad_body in [
+        json!({"access_token": "a", "id_token": tok}).to_string(),
+        json!({"access_token": "a", "token_type": "DPoP", "id_token": tok}).to_string(),
+    ] {
+        let c = OidcClient::with_transport(cfg.clone(), FixedResponseTransport(json_response(bad_body)))
+            .unwrap_or_else(|e| panic!("{e}"));
+        assert!(matches!(
+            c.exchange_code("code-1", "state-1", &st).await,
+            Err(OidcError::InvalidToken(_))
+        ));
+    }
+
+    let mut claims_with_email = claims();
+    claims_with_email["email"] = json!("ada@example.com");
+    let tok_email = sign_ed(&kp, &json!({"alg": "EdDSA"}), &claims_with_email);
+    let bearer_lower =
+        json!({"access_token": "a", "token_type": "bearer", "id_token": tok_email}).to_string();
+    let ok_client =
+        OidcClient::with_transport(cfg.clone(), FixedResponseTransport(json_response(bearer_lower)))
+            .unwrap_or_else(|e| panic!("{e}"));
+    assert!(ok_client.exchange_code("code-1", "state-1", &st).await.is_ok());
+
+    // 4. UserInfo rejects unrecognized or missing Content-Type.
+    for bad_ct in [None, Some("text/html"), Some("text/plain")] {
+        let headers = bad_ct
+            .map(|ct| vec![("content-type".to_owned(), ct.to_owned())])
+            .unwrap_or_default();
+        let resp = HttpResponse {
+            status: 200,
+            headers,
+            body: br#"{"sub":"user-42"}"#.to_vec(),
+        };
+        let c = OidcClient::with_transport(cfg.clone(), FixedResponseTransport(resp))
+            .unwrap_or_else(|e| panic!("{e}"));
+        assert!(matches!(
+            c.fetch_userinfo("acc", "user-42").await,
+            Err(OidcError::UserInfoFailed(_))
+        ));
+    }
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn concurrent_discovery_failures_coalesce_and_jwks_rotation_works_with_unlabelled_keys_and_userinfo() {
+    // 1. Concurrent discovery failures coalesce to 1 outbound HTTP fetch.
+    struct FailingDiscoveryTransport {
+        calls: Arc<AtomicUsize>,
+    }
+    impl HttpTransport for FailingDiscoveryTransport {
+        fn send<'a>(&'a self, _req: HttpRequest) -> HttpFuture<'a> {
+            let calls = Arc::clone(&self.calls);
+            Box::pin(async move {
+                calls.fetch_add(1, Ordering::SeqCst);
+                tokio::time::sleep(Duration::from_millis(120)).await;
+                Ok(HttpResponse {
+                    status: 503,
+                    headers: Vec::new(),
+                    body: Vec::new(),
+                })
+            })
+        }
+    }
+    let disc_calls = Arc::new(AtomicUsize::new(0));
+    let client = Arc::new(
+        OidcClient::with_transport(
+            client_config(),
+            FailingDiscoveryTransport {
+                calls: Arc::clone(&disc_calls),
+            },
+        )
+        .unwrap_or_else(|e| panic!("{e}")),
+    );
+    let mut tasks = Vec::new();
+    for _ in 0..8 {
+        let client = Arc::clone(&client);
+        tasks.push(tokio::spawn(async move { client.discover().await }));
+    }
+    for task in tasks {
+        assert!(matches!(
+            task.await.unwrap_or_else(|e| panic!("{e}")),
+            Err(OidcError::DiscoveryFailed(_))
+        ));
+    }
+    assert_eq!(disc_calls.load(Ordering::SeqCst), 1);
+
+    // 2. Unlabelled key in remote JWKS does NOT suppress rotation recovery on unknown `kid`,
+    //    and signed `application/jwt` UserInfo shares the same rotation recovery path.
+    struct RotatingTransport {
+        jwks_calls: Arc<AtomicUsize>,
+        jwks_v1: String,
+        jwks_v2: String,
+        signed_userinfo: String,
+    }
+    impl HttpTransport for RotatingTransport {
+        fn send<'a>(&'a self, req: HttpRequest) -> HttpFuture<'a> {
+            let jwks_calls = Arc::clone(&self.jwks_calls);
+            let v1 = self.jwks_v1.clone();
+            let v2 = self.jwks_v2.clone();
+            let ui = self.signed_userinfo.clone();
+            Box::pin(async move {
+                match req.url.path() {
+                    "/.well-known/openid-configuration" => Ok(json_response(
+                        json!({
+                            "issuer": ISSUER,
+                            "authorization_endpoint": "https://idp.example.com/authorize",
+                            "token_endpoint": "https://idp.example.com/token",
+                            "userinfo_endpoint": "https://idp.example.com/userinfo",
+                            "jwks_uri": "https://idp.example.com/jwks.json"
+                        })
+                        .to_string(),
+                    )),
+                    "/jwks.json" => {
+                        let n = jwks_calls.fetch_add(1, Ordering::SeqCst);
+                        Ok(json_response(if n == 0 { v1 } else { v2 }))
+                    }
+                    "/userinfo" => Ok(HttpResponse {
+                        status: 200,
+                        headers: vec![("content-type".to_owned(), "application/jwt".to_owned())],
+                        body: ui.into_bytes(),
+                    }),
+                    other => Err(OidcError::Http(format!("unexpected path {other}"))),
+                }
+            })
+        }
+    }
+
+    let unlabelled_kp = ed25519();
+    let rotated_kp = ed25519();
+    let unlabelled_jwk = json!({
+        "kty": "OKP", "crv": "Ed25519", "use": "sig", "alg": "EdDSA",
+        "x": URL_SAFE_NO_PAD.encode(unlabelled_kp.public_key().as_ref())
+    });
+    let rotated_jwk = ed_jwk(&rotated_kp, "rot-2");
+    let signed_ui = sign_ed(
+        &rotated_kp,
+        &json!({"alg": "EdDSA", "kid": "rot-2"}),
+        &json!({"iss": ISSUER, "aud": CLIENT, "sub": "user-42", "email": "rot@example.com"}),
+    );
+
+    let jwks_calls = Arc::new(AtomicUsize::new(0));
+    let mut cfg = client_config();
+    cfg.jwks_refresh_cooldown = Duration::ZERO;
+    let client = OidcClient::with_transport(
+        cfg,
+        RotatingTransport {
+            jwks_calls: Arc::clone(&jwks_calls),
+            jwks_v1: json!({"keys": [unlabelled_jwk.clone()]}).to_string(),
+            jwks_v2: json!({"keys": [unlabelled_jwk, rotated_jwk]}).to_string(),
+            signed_userinfo: signed_ui,
+        },
+    )
+    .unwrap_or_else(|e| panic!("{e}"));
+
+    // Warm JWKS cache with only the unlabelled key.
+    let tok_no_kid = sign_ed(&unlabelled_kp, &json!({"alg": "EdDSA"}), &claims());
+    assert!(
+        client
+            .verify_id_token(&tok_no_kid, Some("n-1"), None)
+            .await
+            .is_ok()
+    );
+    assert_eq!(jwks_calls.load(Ordering::SeqCst), 1);
+
+    // Signed UserInfo with rotated `kid: "rot-2"` MUST NOT fall back to the unlabelled JWKS key;
+    // it triggers JWKS refresh and succeeds.
+    let ui_claims = client
+        .fetch_userinfo("access-tok", "user-42")
+        .await
+        .unwrap_or_else(|e| panic!("signed userinfo rotation failed: {e}"));
+    assert_eq!(
+        ui_claims.get("email").and_then(Value::as_str),
+        Some("rot@example.com")
+    );
+    assert_eq!(jwks_calls.load(Ordering::SeqCst), 2);
 }

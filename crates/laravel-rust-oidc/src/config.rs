@@ -8,6 +8,7 @@ use laravel_rust_oidc_core::{
     OidcClientConfig, OidcError, Result, SigningAlgorithm, TokenEndpointAuthMethod, VerificationKey,
     default_scopes,
 };
+use zeroize::Zeroizing;
 
 /// OpenID Connect settings loaded from the Laravel environment (`OIDC_*`).
 ///
@@ -61,9 +62,9 @@ pub struct OidcConfig {
     /// OAuth 2.0 `client_id` (`OIDC_CLIENT_ID`).
     #[env("OIDC_CLIENT_ID", default = "")]
     pub client_id: String,
-    /// OAuth 2.0 `client_secret` (`OIDC_CLIENT_SECRET`). Redacted in `Debug`.
-    #[env("OIDC_CLIENT_SECRET", default = "")]
-    pub client_secret: String,
+    /// OAuth 2.0 `client_secret` (`OIDC_CLIENT_SECRET`). Redacted in `Debug` and zeroized on drop.
+    #[env(with = client_secret_from_env, default = Zeroizing::new(String::new()))]
+    pub client_secret: Zeroizing<String>,
     /// Registered callback URI (`OIDC_REDIRECT_URI`).
     #[env("OIDC_REDIRECT_URI", default = "")]
     pub redirect_uri: String,
@@ -150,7 +151,7 @@ impl OidcConfig {
         let mut cfg = OidcClientConfig::new(
             self.base_url.trim(),
             self.client_id.trim(),
-            self.client_secret.clone(),
+            self.client_secret.as_str(),
             self.redirect_uri.trim(),
         );
         cfg.scopes = self.scopes.clone();
@@ -208,6 +209,10 @@ fn non_empty(value: Option<&str>) -> Option<String> {
 fn base_url_from_env(env: &Env) -> Option<String> {
     env.get::<String>("OIDC_BASE_URL")
         .or_else(|| env.get::<String>("OIDC_ISSUER"))
+}
+
+fn client_secret_from_env(env: &Env) -> Option<Zeroizing<String>> {
+    env.get::<String>("OIDC_CLIENT_SECRET").map(Zeroizing::new)
 }
 
 fn public_key_from_env(env: &Env) -> Option<String> {

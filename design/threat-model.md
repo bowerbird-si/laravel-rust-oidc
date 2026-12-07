@@ -60,10 +60,13 @@ operator's configuration is trusted but validated so mistakes fail closed.
   key used for a PSS-only purpose, or a JWK that claims one `alg` and holds another key type.
 - **Mitigation:** `jwk.rs::VerificationKey::material_matches_algorithm` binds each algorithm to one
   key type and curve: `RS*`/`PS*` need RSA, `ES256` P-256, `ES384` P-384, `EdDSA` Ed25519. A JWK `alg`
-  must parse and match its key type or the key is refused. A key from an `id-RSASSA-PSS` SPKI is
-  restricted to `PS*` (RFC 4055 §1.2). `VerificationKey::verify` re-checks compatibility before
-  calling `ring`.
-- **Tests:** `tests/hardening.rs::algorithm_must_match_key_type_and_curve`, `jwk.rs::tests::rsassa_pss_spki_keys_only_verify_pss`.
+  must parse and match its key type or the key is refused. An unrestricted `id-RSASSA-PSS` SPKI key
+  is restricted to `PS*` (RFC 4055 §1.2), and parameterized `id-RSASSA-PSS` SPKI keys are rejected
+  so explicit hash/MGF/salt-length constraints are never ignored (RFC 4055 §3.3).
+  `VerificationKey::verify` re-checks compatibility before calling `ring`.
+- **Tests:** `tests/hardening.rs::algorithm_must_match_key_type_and_curve`,
+  `jwk.rs::tests::rsassa_pss_spki_keys_only_verify_pss`,
+  `jwk.rs::tests::parameterized_rsassa_pss_spki_key_is_rejected`.
 
 ### T3: Header injection (`jwk`, `jku`, `x5u`, `x5c`, `crit`)
 
@@ -113,19 +116,25 @@ operator's configuration is trusted but validated so mistakes fail closed.
   another time; a replayed token; an ID token paired with a different access token.
 - **Mitigation** (`jwt.rs::validate_id_token_claims`, OIDC Core §3.1.3.7):
   - `iss` must equal the configured issuer exactly.
-  - `aud` must be a string or array of strings containing `client_id`; with more than one audience,
-    `azp` is required, and whenever `azp` is present it must equal `client_id`.
+  - `aud` defaults to single-audience `client_id` (`require_single_audience = true`); even when
+    `require_single_audience = false`, every additional audience must be explicitly listed in
+    `trusted_audiences` and `azp` must equal `client_id` (OIDC Core §3.1.3.7 steps 3–5). Whenever
+    `azp` is present it must equal `client_id`.
   - `sub` must be a non-empty string; `exp` is required and numeric; `nbf` and `iat` are checked
     against `now ± clock_skew`; `iat` is required by default and may be at most 24 hours old.
-    `clock_skew` is capped at 10 minutes by `OidcClientConfig::validate`.
+    `clock_skew` is capped at 10 minutes in both `OidcClientConfig::validate` and direct
+    `jwt::verify_id_token` calls.
   - `nonce` is compared in constant time (`subtle`). `exchange_code` fails closed with
     `InvalidNonce` when nonces are enabled but the saved session state has none, so a stripped
     session cannot switch the check off.
   - `at_hash`, when present, must match the access token using the hash of the signing algorithm:
     SHA-256 for `*256`, SHA-384 for `*384`, SHA-512 for `*512` and for `EdDSA` (Ed25519), compared
     in constant time.
-  - JWTs whose `typ` names another token type (`at+jwt`, `logout+jwt`, `secevent+jwt`, `dpop+jwt`)
-    are refused as ID tokens, so an access token signed by the same provider cannot stand in.
+  - Only absent `typ` or generic `JWT` / `application/jwt` (case-insensitive) is accepted for ID
+    tokens; every other explicit `typ` (`at+jwt`, `logout+jwt`, `secevent+jwt`, `dpop+jwt`,
+    `oauth-authz-req+jwt`, etc.) is rejected.
+  - `token.rs::exchange_authorization_code` requires a non-empty `access_token` and case-insensitive
+    `token_type: Bearer` per OIDC Core §3.1.3.3.
 - **Tests:** `tests/hardening.rs::claim_validation_edge_cases`, `tests/hardening.rs::at_hash_uses_the_signing_algorithm_hash_and_is_enforced`,
   `tests/hardening.rs::non_id_token_typ_values_are_rejected_for_id_tokens_only`,
   `tests/hardening.rs::exchange_code_fails_closed_when_saved_nonce_or_verifier_is_missing`,
@@ -139,12 +148,16 @@ operator's configuration is trusted but validated so mistakes fail closed.
   - `pkce.rs::generate_authorization_state` draws `state`, `nonce` and the PKCE verifier from the OS
     CSPRNG (`ring::rand::SystemRandom`, 256 bits each) and always uses `S256`.
   - `pkce.rs::verify_state` compares in constant time and runs before any network call.
+  - `client.rs::authorization_url_with_state` validates `state`, configured `nonce`, RFC 7636
+    `code_verifier`, and `S256` challenge derivation before calling discovery, preventing callers
+    from weakening or omitting PKCE.
   - `exchange_code` fails closed with `InvalidState` when PKCE is enabled but the saved state has no
     verifier.
-  - `pkce.rs::build_authorization_url` rejects extra parameters that would duplicate `client_id`,
-    `redirect_uri`, `scope`, `response_type`, `state`, `nonce`, `code_challenge` or
-    `code_challenge_method` (PHP's `array_merge` lets them override; a provider that reads the last
-    duplicate would let a caller downgrade to `plain` or swap the `state`).
+  - `pkce.rs::build_authorization_url` rejects both `extra_parameters` and existing query parameters
+    on `authorization_endpoint` that collide with `client_id`, `redirect_uri`, `scope`,
+    `response_type`, `state`, `nonce`, `code_challenge`, or `code_challenge_method` (and
+    `logout.rs::build_logout_url` rejects managed logout parameter names already in the endpoint
+    query).
 - **Residual:** single use of `AuthorizationState` is the application's job: delete it from the
   session when the callback starts. See `docs/security.md`.
 - **Tests:** `tests/hardening.rs::reserved_authorization_parameters_cannot_be_overridden`, fixture
@@ -168,10 +181,11 @@ operator's configuration is trusted but validated so mistakes fail closed.
   `?access_token=` query string into logs.
 - **Mitigation:**
   - `http.rs::validate_endpoint_url` requires `https://`, a host, no user info and no fragment for the
-    issuer, redirect URI and every endpoint (manual or discovered). `allow_insecure_http_for_testing`
-    defaults to `false`.
-  - `http.rs::ReqwestTransport` disables redirects (`Policy::none()`), so `Authorization` and form
-    credentials never follow a 3xx; non-2xx responses are errors.
+    issuer, redirect URI and every endpoint (manual or discovered), and omits embedded credentials and
+    query values from error messages. `allow_insecure_http_for_testing` defaults to `false`.
+  - `http.rs::ReqwestTransport` enforces `validate_endpoint_url` on every direct `send()` call and
+    disables redirects (`Policy::none()`), so `Authorization` and form credentials never travel over
+    plaintext HTTP or follow a 3xx; non-2xx responses are errors.
   - UserInfo uses `Authorization: Bearer` only (RFC 6750 §2.1), never a query parameter.
   - TLS is `rustls` with the `ring` provider and `webpki-roots`.
 - **Residual:** endpoint hosts are not restricted to the issuer's origin or to public addresses,
@@ -184,22 +198,31 @@ operator's configuration is trusted but validated so mistakes fail closed.
 
 - **Attack:** a UserInfo response for another user merged into this login.
 - **Mitigation:** `client.rs::fetch_userinfo_from_url` and `user.rs::OidcUser::merge_userinfo` both
-  require `userinfo.sub == id_token.sub` (OIDC Core §5.3.4). Signed UserInfo JWTs are verified with the
-  pinned algorithms and must carry the expected `iss` and an `aud` containing `client_id`. The merge
-  never overwrites `iss`, `sub`, `aud`, `azp`, `exp`, `iat`, `nbf`, `nonce` or `at_hash`.
+  require `userinfo.sub == id_token.sub` (OIDC Core §5.3.4). `fetch_userinfo_from_url` requires
+  `application/json` (or `+json`) or signed `application/jwt` content types. Signed UserInfo JWTs
+  are verified with the pinned algorithms through the shared JWKS rotation path and must carry the
+  expected `iss` and trusted `aud`. The merge never overwrites `iss`, `sub`, `aud`, `azp`, `exp`,
+  `iat`, `nbf`, `nonce` or `at_hash`, and clears `email_verified` (and `phone_number_verified`)
+  whenever UserInfo changes the address without supplying a new verification status.
 - **Tests:** `tests/security_and_protocol.rs::discovery_issuer_mismatch_and_userinfo_sub_mismatch_and_signed_userinfo`,
+  `tests/hardening.rs::userinfo_merge_clears_email_verified_when_email_changes_without_status`,
+  `tests/hardening.rs::concurrent_discovery_failures_coalesce_and_jwks_rotation_works_with_unlabelled_keys_and_userinfo`,
   fuzz target `user_claims` (asserts protected claims and `sub` never change).
 
 ### T11: JWKS `kid` ambiguity and refresh amplification
 
 - **Attack:** tokens with random `kid` values that force a JWKS fetch each; a cold cache or a
-  failing JWKS endpoint hit by many concurrent callbacks; two keys sharing one `kid`.
+  failing discovery/JWKS endpoint hit by many concurrent callbacks; two keys sharing one `kid`; an
+  unlabelled key in a remote JWKS suppressing rotation recovery.
 - **Mitigation:**
-  - `jwk.rs::JwksCache` caches keys for `jwks_cache_ttl` (1 hour). All fetches go through one refresh
-    lock, and a caller that waited re-checks the cache, so concurrent misses cause one request.
-  - An unknown `kid` triggers at most one refresh per `jwks_refresh_cooldown` (30 seconds), and the
-    cooldown counts failed attempts too. A caller that waited behind a failed fetch fails instead of
-    fetching again.
+  - `jwk.rs::JwksCache` caches keys for `jwks_cache_ttl` (1 hour) and `OidcClient::discover` caches
+    discovery for `discovery_cache_ttl` (15 minutes). Both go through single-flight refresh locks so
+    concurrent callers share one fetch — including sharing a failed fetch so an outage never queues
+    sequential timeouts.
+  - An unknown `kid` triggers at most one refresh per `jwks_refresh_cooldown` (30 seconds) across
+    both ID token verification and signed UserInfo verification, and the cooldown counts failed
+    attempts too. Remote unlabelled JWKS keys never act as fallback for a token carrying a `kid`
+    (only unlabelled static keys do), so key rotation always triggers `UnknownKeyId` recovery.
   - Every key whose `kid` matches is tried (duplicates are tried in order, each still bound to the
     pinned algorithm); a token without `kid` is tried against the compatible keys only. JWKS
     documents are capped at 64 entries; malformed entries are skipped rather than failing the set.
@@ -208,17 +231,24 @@ operator's configuration is trusted but validated so mistakes fail closed.
 - **Tests:** `tests/hardening.rs::concurrent_cold_cache_verifications_share_one_jwks_fetch`,
   `tests/hardening.rs::concurrent_unknown_kid_refreshes_once`,
   `tests/hardening.rs::concurrent_callers_do_not_stack_fetches_behind_a_failed_one`,
+  `tests/hardening.rs::concurrent_discovery_failures_coalesce_and_jwks_rotation_works_with_unlabelled_keys_and_userinfo`,
   `tests/security_and_protocol.rs::jwks_unknown_kid_cooldown_prevents_refresh_amplification`,
   `jwk.rs::tests::failed_fetch_attempts_count_towards_the_refresh_cooldown`.
 
 ### T12: Secret leakage through `Debug`, logs and memory
 
-- **Attack:** a log line with `{:?}` of the config, a request, a response or the session state.
+- **Attack:** a log line with `{:?}` of the config, validation options, logout params, redirect
+  request, HTTP request/response, session state, or a rejected URL containing credentials.
 - **Mitigation:** custom `Debug` implementations redact `client_secret` (`OidcClientConfig`,
-  `OidcConfig`), `state`/`nonce`/`code_verifier` (`AuthorizationState`), all tokens (`TokenResponse`,
-  `OidcTokens`), credential headers and bodies (`HttpRequest`, `HttpResponse`). Those values are
-  zeroized on drop (`zeroize`). Provider error text copied into `InvalidCode` is limited to 256
-  characters with control characters removed, so it cannot forge log lines.
+  `OidcConfig`), `state`/`nonce`/`code_verifier` (`AuthorizationState`, query of
+  `AuthorizationRequest`), `expected_nonce`/`access_token` (`ValidationOptions`),
+  `id_token_hint`/`state` (`LogoutParams`), all tokens (`TokenResponse`, `OidcTokens`), and
+  credential headers/bodies/queries (`HttpRequest`, `HttpResponse`). `validate_endpoint_url` omits
+  embedded credentials and query strings from error messages. Owned secret copies in
+  `OidcClientConfig`, `OidcConfig`, `ValidationOptions`, `AuthorizationState`, `TokenResponse`,
+  `OidcTokens`, `HttpRequest`, and `HttpResponse` are zeroized on drop (`zeroize`). Provider error
+  text copied into `InvalidCode` is limited to 256 characters with control characters removed, so it
+  cannot forge log lines.
 - **Residual:** zeroizing is best effort: `reqwest`, `serde_json` and `String` reallocation can leave
   copies the package does not own. `OidcUser::raw` holds personal data and is the application's to
   protect.

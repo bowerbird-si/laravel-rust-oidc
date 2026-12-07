@@ -128,7 +128,11 @@ impl JwkSet {
     pub fn verification_keys(&self) -> Vec<VerificationKey> {
         self.keys
             .iter()
-            .filter_map(|jwk| VerificationKey::from_jwk(jwk).ok())
+            .filter_map(|jwk| {
+                let mut key = VerificationKey::from_jwk(jwk).ok()?;
+                key.from_jwks = true;
+                Some(key)
+            })
             .collect()
     }
 }
@@ -158,6 +162,7 @@ enum KeyMaterial {
 pub struct VerificationKey {
     kid: Option<String>,
     alg: Option<SigningAlgorithm>,
+    from_jwks: bool,
     material: KeyMaterial,
 }
 
@@ -191,6 +196,7 @@ impl VerificationKey {
         Ok(Self {
             kid: None,
             alg: None,
+            from_jwks: false,
             material,
         })
     }
@@ -302,6 +308,7 @@ impl VerificationKey {
         let key = Self {
             kid: jwk.kid.clone(),
             alg,
+            from_jwks: false,
             material,
         };
 
@@ -341,6 +348,12 @@ impl VerificationKey {
     #[must_use]
     pub const fn algorithm(&self) -> Option<SigningAlgorithm> {
         self.alg
+    }
+
+    /// Returns `true` when this key originated from a parsed [`JwkSet`] rather than a static key.
+    #[must_use]
+    pub(crate) const fn is_from_jwks(&self) -> bool {
+        self.from_jwks
     }
 
     /// Returns `true` if this key can verify signatures for `alg`.
@@ -498,6 +511,15 @@ fn parse_spki_der(der_bytes: &[u8]) -> Result<KeyMaterial> {
         return parse_pkcs1_rsa_der(key_bytes, false);
     }
     if alg_oid == OID_RSASSA_PSS {
+        // RFC 4055 §3.3: an `id-RSASSA-PSS` key with explicit RSASSA-PSS-params constrains the
+        // hash, MGF, and minimum salt length. Reject parameterized PSS SPKI keys until those
+        // restrictions are enforced during algorithm selection; unrestricted keys (`parameters`
+        // absent) remain eligible for client-enabled `PS*` algorithms.
+        if spki.algorithm.parameters.is_some() {
+            return Err(OidcError::InvalidKey(
+                "parameterized id-RSASSA-PSS SPKI keys are not supported".to_owned(),
+            ));
+        }
         return parse_pkcs1_rsa_der(key_bytes, true);
     }
 
@@ -773,6 +795,7 @@ mod tests {
         let key = VerificationKey {
             kid: None,
             alg: None,
+            from_jwks: false,
             material: KeyMaterial::Rsa {
                 n: vec![0x80; 256],
                 e: vec![1, 0, 1],
@@ -793,6 +816,52 @@ mod tests {
         ] {
             assert!(key.is_compatible_with(alg));
         }
+    }
+
+    #[test]
+    fn parameterized_rsassa_pss_spki_key_is_rejected() {
+        // Build a minimal RSAPublicKey (2048-bit n, e=65537) wrapped in an id-RSASSA-PSS SPKI
+        // whose AlgorithmIdentifier carries an explicit RSASSA-PSS-params SEQUENCE {}.
+        let mut modulus = vec![0x00, 0x80];
+        modulus.extend(std::iter::repeat_n(0x11u8, 255));
+        let mut rsa_inner = Vec::new();
+        // INTEGER n (257 bytes -> length 0x82 0x01 0x01)
+        rsa_inner.extend_from_slice(&[0x02, 0x82, 0x01, 0x01]);
+        rsa_inner.extend_from_slice(&modulus);
+        // INTEGER e = 65537
+        rsa_inner.extend_from_slice(&[0x02, 0x03, 0x01, 0x00, 0x01]);
+        let mut rsa_seq = vec![0x30, 0x82];
+        rsa_seq.extend_from_slice(&(rsa_inner.len() as u16).to_be_bytes());
+        rsa_seq.extend_from_slice(&rsa_inner);
+
+        let mut bit_string = vec![0x03, 0x82];
+        bit_string.extend_from_slice(&((rsa_seq.len() + 1) as u16).to_be_bytes());
+        bit_string.push(0x00); // unused bits
+        bit_string.extend_from_slice(&rsa_seq);
+
+        // OID 1.2.840.113549.1.1.10 (id-RSASSA-PSS) = 06 09 2a 86 48 86 f7 0d 01 01 0a
+        let oid_pss = [0x06, 0x09, 0x2a, 0x86, 0x48, 0x86, 0xf7, 0x0d, 0x01, 0x01, 0x0a];
+
+        // 1. Unrestricted id-RSASSA-PSS (no parameters) -> accepted as pss_only.
+        let mut alg_no_params = vec![0x30, oid_pss.len() as u8];
+        alg_no_params.extend_from_slice(&oid_pss);
+        let mut spki_body = alg_no_params;
+        spki_body.extend_from_slice(&bit_string);
+        let mut spki_unrestricted = vec![0x30, 0x82];
+        spki_unrestricted.extend_from_slice(&(spki_body.len() as u16).to_be_bytes());
+        spki_unrestricted.extend_from_slice(&spki_body);
+        assert!(parse_spki_der(&spki_unrestricted).is_ok());
+
+        // 2. Parameterized id-RSASSA-PSS (SEQUENCE {} parameters) -> rejected.
+        let mut alg_with_params = vec![0x30, (oid_pss.len() + 2) as u8];
+        alg_with_params.extend_from_slice(&oid_pss);
+        alg_with_params.extend_from_slice(&[0x30, 0x00]); // RSASSA-PSS-params SEQUENCE {}
+        let mut spki_param_body = alg_with_params;
+        spki_param_body.extend_from_slice(&bit_string);
+        let mut spki_parameterized = vec![0x30, 0x82];
+        spki_parameterized.extend_from_slice(&(spki_param_body.len() as u16).to_be_bytes());
+        spki_parameterized.extend_from_slice(&spki_param_body);
+        assert!(parse_spki_der(&spki_parameterized).is_err());
     }
 
     #[test]

@@ -14,23 +14,21 @@ use crate::discovery::{OidcDiscovery, discovery_url};
 use crate::error::{OidcError, Result};
 use crate::http::{HttpMethod, HttpRequest, HttpTransport, ReqwestTransport, validate_endpoint_url};
 use crate::jwk::{DEFAULT_JWKS_CACHE_TTL, DEFAULT_JWKS_REFRESH_COOLDOWN, JwkSet, JwksCache, VerificationKey};
+pub use crate::jwt::MAX_CLOCK_SKEW;
 use crate::jwt::{
     Audience, DEFAULT_CLOCK_SKEW, DEFAULT_MAX_IAT_AGE, DEFAULT_MAX_TOKEN_BYTES, ValidationOptions,
     VerifiedIdToken, verify_id_token as verify_id_token_with_keys, verify_jws_signature,
 };
 use crate::logout::{LogoutParams, build_logout_url};
 use crate::pkce::{
-    AuthorizationRequest, AuthorizationState, build_authorization_url, generate_authorization_state,
-    verify_state,
+    AuthorizationRequest, AuthorizationState, RESERVED_AUTHORIZATION_PARAMETERS, build_authorization_url,
+    generate_authorization_state, pkce_s256_challenge, validate_pkce_verifier, verify_state,
 };
 use crate::token::{TokenEndpointAuthMethod, TokenExchangeParams, exchange_authorization_code};
 use crate::user::{OidcTokens, OidcUser};
 
 /// Default discovery document cache TTL (15 minutes, matching BookStack).
 pub const DEFAULT_DISCOVERY_CACHE_TTL: Duration = Duration::from_secs(900);
-
-/// Largest accepted `clock_skew` (10 minutes). Larger values would let expired tokens through.
-pub const MAX_CLOCK_SKEW: Duration = Duration::from_secs(600);
 
 /// Default OIDC scopes requested during authorization (`openid email profile`).
 #[must_use]
@@ -85,8 +83,14 @@ pub struct OidcClientConfig {
     pub fetch_userinfo_when_email_missing: bool,
     /// Always fetch UserInfo when a `userinfo_endpoint` is available (default: `false`).
     pub always_fetch_userinfo: bool,
-    /// Require exactly one `aud` entry in ID tokens (default: `false`).
+    /// Require `aud` to contain only `client_id` (default: `true`, matching BookStack
+    /// `OidcIdToken` and OIDC Core §3.1.3.7). Set to `false` together with
+    /// [`Self::trusted_audiences`] to allow explicitly trusted additional audiences with
+    /// `azp == client_id`.
     pub require_single_audience: bool,
+    /// Explicit allowlist of additional trusted audiences permitted alongside `client_id` when
+    /// [`Self::require_single_audience`] is `false` (OIDC Core §3.1.3.7 step 3).
+    pub trusted_audiences: Vec<String>,
     /// Require the `iat` claim to be present in ID tokens (default: `true`).
     pub require_iat: bool,
     /// Allowed clock skew for `exp`, `nbf`, and `iat` (default: 60 seconds).
@@ -166,7 +170,8 @@ impl OidcClientConfig {
             require_email: true,
             fetch_userinfo_when_email_missing: true,
             always_fetch_userinfo: false,
-            require_single_audience: false,
+            require_single_audience: true,
+            trusted_audiences: Vec::new(),
             require_iat: true,
             clock_skew: DEFAULT_CLOCK_SKEW,
             max_iat_age: Some(DEFAULT_MAX_IAT_AGE),
@@ -263,6 +268,12 @@ struct CachedDiscovery {
     fetched_at: Instant,
 }
 
+#[derive(Debug, Default)]
+struct DiscoveryCacheState {
+    entry: Option<CachedDiscovery>,
+    last_attempt: Option<Instant>,
+}
+
 #[derive(Debug, Clone)]
 struct ResolvedEndpoints {
     authorization_endpoint: Url,
@@ -282,7 +293,7 @@ struct ResolvedEndpoints {
 pub struct OidcClient<T = ReqwestTransport> {
     config: OidcClientConfig,
     transport: T,
-    discovery_cache: RwLock<Option<CachedDiscovery>>,
+    discovery_cache: RwLock<DiscoveryCacheState>,
     discovery_refresh: Mutex<()>,
     jwks_cache: JwksCache,
 }
@@ -299,7 +310,8 @@ impl OidcClient<ReqwestTransport> {
     /// Creates an [`OidcClient`] backed by the pure-Rust `reqwest`/`rustls` HTTP transport.
     pub fn new(config: OidcClientConfig) -> Result<Self> {
         config.validate()?;
-        let transport = ReqwestTransport::new()?;
+        let transport =
+            ReqwestTransport::new()?.with_insecure_http_for_testing(config.allow_insecure_http_for_testing);
         Self::with_transport(config, transport)
     }
 }
@@ -312,7 +324,7 @@ impl<T: HttpTransport> OidcClient<T> {
         Ok(Self {
             config,
             transport,
-            discovery_cache: RwLock::new(None),
+            discovery_cache: RwLock::new(DiscoveryCacheState::default()),
             discovery_refresh: Mutex::new(()),
             jwks_cache,
         })
@@ -327,7 +339,9 @@ impl<T: HttpTransport> OidcClient<T> {
     /// Fetches (or returns a fresh cached copy of) `.well-known/openid-configuration`.
     ///
     /// Enforces exact `discovery.issuer == config.issuer` equality (OIDC Discovery §4.3) and
-    /// validates every returned endpoint URL against the client's HTTPS policy.
+    /// validates every returned endpoint URL against the client's HTTPS policy. Concurrent callers
+    /// share one in-flight fetch (both successes and failures) so an outage does not queue a burst
+    /// of sequential timeouts.
     ///
     /// PHP equivalent: `Provider::getOpenIdConfig()`.
     pub async fn discover(&self) -> Result<OidcDiscovery> {
@@ -335,12 +349,38 @@ impl<T: HttpTransport> OidcClient<T> {
             return Ok(document);
         }
 
-        // Single-flight: concurrent callers wait for one fetch instead of each hitting the provider.
+        // Single-flight: concurrent callers wait for one fetch and share its success or failure.
+        let waited_from = Instant::now();
         let _refresh = self.discovery_refresh.lock().await;
         if let Some(document) = self.cached_discovery().await {
             return Ok(document);
         }
+        if self
+            .discovery_cache
+            .read()
+            .await
+            .last_attempt
+            .is_some_and(|attempt| attempt >= waited_from)
+        {
+            return Err(OidcError::DiscoveryFailed(
+                "a concurrent discovery fetch failed".to_owned(),
+            ));
+        }
 
+        let result = self.fetch_discovery_uncached().await;
+        let now = Instant::now();
+        let mut guard = self.discovery_cache.write().await;
+        guard.last_attempt = Some(now);
+        if let Ok(ref document) = result {
+            guard.entry = Some(CachedDiscovery {
+                document: document.clone(),
+                fetched_at: now,
+            });
+        }
+        result
+    }
+
+    async fn fetch_discovery_uncached(&self) -> Result<OidcDiscovery> {
         let url = discovery_url(&self.config.issuer, self.config.allow_insecure_http_for_testing)?;
         let request = HttpRequest {
             method: HttpMethod::Get,
@@ -362,24 +402,17 @@ impl<T: HttpTransport> OidcClient<T> {
             )));
         }
 
-        let document = OidcDiscovery::parse_and_validate(
+        OidcDiscovery::parse_and_validate(
             &response.body,
             &self.config.issuer,
             self.config.allow_insecure_http_for_testing,
-        )?;
-
-        let mut guard = self.discovery_cache.write().await;
-        *guard = Some(CachedDiscovery {
-            document: document.clone(),
-            fetched_at: Instant::now(),
-        });
-
-        Ok(document)
+        )
     }
 
     async fn cached_discovery(&self) -> Option<OidcDiscovery> {
         let guard = self.discovery_cache.read().await;
         guard
+            .entry
             .as_ref()
             .filter(|cached| cached.fetched_at.elapsed() < self.config.discovery_cache_ttl)
             .map(|cached| cached.document.clone())
@@ -464,12 +497,60 @@ impl<T: HttpTransport> OidcClient<T> {
     /// Builds an authorization redirect URL using a caller-supplied [`AuthorizationState`].
     ///
     /// Useful for deterministic tests and conformance checks where `state`, `nonce`, and PKCE
-    /// verifier values are fixed.
+    /// verifier values are fixed. Validates `state`, configured `nonce` / PKCE `S256` invariants,
+    /// and `extra_parameters` before calling discovery, and derives the `S256` `code_challenge`
+    /// from `code_verifier` whenever PKCE is enabled.
     pub async fn authorization_url_with_state(
         &self,
-        state: AuthorizationState,
+        mut state: AuthorizationState,
         extra_parameters: &[(&str, &str)],
     ) -> Result<AuthorizationRequest> {
+        if state.state.is_empty() {
+            return Err(OidcError::Configuration(
+                "authorization `state` must not be empty".to_owned(),
+            ));
+        }
+
+        if self.config.uses_nonce && !state.nonce.as_deref().is_some_and(|n| !n.is_empty()) {
+            return Err(OidcError::Configuration(
+                "uses_nonce is enabled, so AuthorizationState.nonce must be non-empty".to_owned(),
+            ));
+        }
+
+        if self.config.uses_pkce {
+            let verifier = state.code_verifier.as_deref().ok_or_else(|| {
+                OidcError::Configuration(
+                    "uses_pkce is enabled, so AuthorizationState.code_verifier must be present".to_owned(),
+                )
+            })?;
+            validate_pkce_verifier(verifier)?;
+            if let Some(method) = state.code_challenge_method.as_deref()
+                && method != "S256"
+            {
+                return Err(OidcError::Configuration(format!(
+                    "unsupported PKCE `code_challenge_method` `{method}`; only `S256` is permitted"
+                )));
+            }
+            let derived = pkce_s256_challenge(verifier);
+            if let Some(provided) = state.code_challenge.as_deref()
+                && provided != derived
+            {
+                return Err(OidcError::Configuration(
+                    "PKCE `code_challenge` does not match `S256(code_verifier)`".to_owned(),
+                ));
+            }
+            state.code_challenge = Some(derived);
+            state.code_challenge_method = Some("S256".to_owned());
+        }
+
+        for &(key, _) in extra_parameters {
+            if RESERVED_AUTHORIZATION_PARAMETERS.contains(&key) {
+                return Err(OidcError::Configuration(format!(
+                    "extra authorization parameter `{key}` is reserved and cannot be overridden"
+                )));
+            }
+        }
+
         let endpoints = self.resolve_endpoints().await?;
         let extra: Vec<(String, String)> = extra_parameters
             .iter()
@@ -560,43 +641,45 @@ impl<T: HttpTransport> OidcClient<T> {
         self.fetch_jwks(uri).await
     }
 
-    /// Handles an unknown `kid`: refreshes the JWKS at most once per cooldown (shared by all
-    /// concurrent callers) and verifies again.
-    async fn refresh_for_unknown_kid(
-        &self,
-        id_token: &str,
-        jwks_uri: Option<&Url>,
-        options: &ValidationOptions,
-        kid: String,
-    ) -> Result<VerifiedIdToken> {
-        let Some(uri) = jwks_uri else {
-            return Err(OidcError::UnknownKeyId(kid));
-        };
+    /// Runs `verify` against cached/static keys, performing at most one single-flight rate-limited
+    /// JWKS refresh when a remote JWKS misses an unknown `kid`. Shared by ID token verification
+    /// and signed `application/jwt` UserInfo verification.
+    async fn verify_with_jwks_refresh<R, F>(&self, jwks_uri: Option<&Url>, verify: F) -> Result<R>
+    where
+        F: Fn(&[VerificationKey]) -> Result<R>,
+    {
+        let keys = self.verification_keys(jwks_uri).await?;
+        match verify(&keys) {
+            Err(OidcError::UnknownKeyId(kid)) if self.config.static_keys.is_empty() => {
+                let Some(uri) = jwks_uri else {
+                    return Err(OidcError::UnknownKeyId(kid));
+                };
 
-        let waited_from = Instant::now();
-        let _refresh = self.jwks_cache.lock_refresh().await;
+                let waited_from = Instant::now();
+                let _refresh = self.jwks_cache.lock_refresh().await;
 
-        // Another caller finished a refresh while this one waited: use its keys (or its failure)
-        // instead of fetching again.
-        if self
-            .jwks_cache
-            .last_attempt()
-            .await
-            .is_some_and(|attempt| attempt >= waited_from)
-        {
-            let keys = self
-                .jwks_cache
-                .get_fresh()
-                .await
-                .ok_or_else(|| OidcError::JwksFailed("a concurrent JWKS refresh failed".to_owned()))?;
-            return verify_id_token_with_keys(id_token, &keys, options);
+                // Another caller finished a refresh while this one waited: use its keys (or its
+                // failure) instead of fetching again.
+                if self
+                    .jwks_cache
+                    .last_attempt()
+                    .await
+                    .is_some_and(|attempt| attempt >= waited_from)
+                {
+                    let fresh = self.jwks_cache.get_fresh().await.ok_or_else(|| {
+                        OidcError::JwksFailed("a concurrent JWKS refresh failed".to_owned())
+                    })?;
+                    return verify(&fresh);
+                }
+
+                if !self.jwks_cache.can_force_refresh().await {
+                    return Err(OidcError::UnknownKeyId(kid));
+                }
+                let refreshed = self.fetch_jwks(uri).await?;
+                verify(&refreshed)
+            }
+            other => other,
         }
-
-        if !self.jwks_cache.can_force_refresh().await {
-            return Err(OidcError::UnknownKeyId(kid));
-        }
-        let refreshed = self.fetch_jwks(uri).await?;
-        verify_id_token_with_keys(id_token, &refreshed, options)
     }
 
     fn validation_options(
@@ -612,6 +695,7 @@ impl<T: HttpTransport> OidcClient<T> {
         opts.require_iat = self.config.require_iat;
         opts.max_iat_age = self.config.max_iat_age;
         opts.require_single_audience = self.config.require_single_audience;
+        opts.trusted_audiences = self.config.trusted_audiences.clone();
         opts.max_token_bytes = self.config.max_token_bytes;
         opts.now_unix_secs = self.config.now_unix_secs;
         opts
@@ -644,15 +728,10 @@ impl<T: HttpTransport> OidcClient<T> {
         };
 
         let options = self.validation_options(expected_nonce, access_token);
-        let keys = self.verification_keys(jwks_uri.as_ref()).await?;
-
-        match verify_id_token_with_keys(id_token, &keys, &options) {
-            Err(OidcError::UnknownKeyId(kid)) if self.config.static_keys.is_empty() => {
-                self.refresh_for_unknown_kid(id_token, jwks_uri.as_ref(), &options, kid)
-                    .await
-            }
-            other => other,
-        }
+        self.verify_with_jwks_refresh(jwks_uri.as_ref(), |keys| {
+            verify_id_token_with_keys(id_token, keys, &options)
+        })
+        .await
     }
 
     /// Completes the OIDC authorization code callback: validates `state` in constant time,
@@ -814,21 +893,34 @@ impl<T: HttpTransport> OidcClient<T> {
             let jwt_str = std::str::from_utf8(&response.body).map_err(|_| {
                 OidcError::UserInfoFailed("signed UserInfo JWT is not valid UTF-8".to_owned())
             })?;
-            let keys = self.verification_keys(jwks_uri).await?;
-            let (_, payload) = verify_jws_signature(
-                jwt_str.trim(),
-                &keys,
-                &self.config.allowed_algorithms,
-                self.config.max_token_bytes,
+            let (_, payload) = self
+                .verify_with_jwks_refresh(jwks_uri, |keys| {
+                    verify_jws_signature(
+                        jwt_str.trim(),
+                        keys,
+                        &self.config.allowed_algorithms,
+                        self.config.max_token_bytes,
+                    )
+                })
+                .await?;
+            validate_signed_userinfo_claims(
+                &payload,
+                &self.config.issuer,
+                &self.config.client_id,
+                self.config.require_single_audience,
+                &self.config.trusted_audiences,
             )?;
-            validate_signed_userinfo_claims(&payload, &self.config.issuer, &self.config.client_id)?;
             payload
-        } else {
+        } else if content_type == "application/json" || content_type.ends_with("+json") {
             let value: Value = serde_json::from_slice(&response.body)
                 .map_err(|err| OidcError::UserInfoFailed(format!("invalid UserInfo JSON: {err}")))?;
             value.as_object().cloned().ok_or_else(|| {
                 OidcError::UserInfoFailed("UserInfo payload must be a JSON object".to_owned())
             })?
+        } else {
+            return Err(OidcError::UserInfoFailed(format!(
+                "unsupported UserInfo Content-Type `{content_type}`; expected `application/json` or `application/jwt`"
+            )));
         };
 
         let actual_sub = claims
@@ -871,6 +963,8 @@ fn validate_signed_userinfo_claims(
     payload: &Map<String, Value>,
     expected_issuer: &str,
     client_id: &str,
+    require_single_audience: bool,
+    trusted_audiences: &[String],
 ) -> Result<()> {
     // OIDC Core §5.3.2: Signed UserInfo responses MUST contain `iss` and `aud` claims.
     let iss = payload
@@ -889,10 +983,23 @@ fn validate_signed_userinfo_claims(
     let aud: Audience = serde_json::from_value(aud_val.clone()).map_err(|_| {
         OidcError::UserInfoFailed("signed UserInfo JWT `aud` must be string or string array".to_owned())
     })?;
-    if !aud.contains(client_id) {
+    if aud.is_empty() || !aud.contains(client_id) {
         return Err(OidcError::UserInfoFailed(
             "signed UserInfo JWT `aud` does not contain expected `client_id`".to_owned(),
         ));
+    }
+    if require_single_audience && aud.len() != 1 {
+        return Err(OidcError::UserInfoFailed(format!(
+            "signed UserInfo JWT `aud` contains {} entries, expected exactly 1",
+            aud.len()
+        )));
+    }
+    for entry in aud.as_vec() {
+        if entry != client_id && !trusted_audiences.iter().any(|t| t == entry) {
+            return Err(OidcError::UserInfoFailed(
+                "signed UserInfo JWT `aud` contains an untrusted additional audience".to_owned(),
+            ));
+        }
     }
 
     Ok(())

@@ -145,14 +145,36 @@ impl OidcUser {
             "iss", "sub", "aud", "azp", "exp", "iat", "nbf", "nonce", "at_hash",
         ];
 
+        // Track paired verification flags so changing `email` (or `phone_number`) via UserInfo
+        // without supplying a new verification status never carries over the old `*_verified` flag
+        // to an unverified address.
+        let previous_email = self.email.clone();
+        let userinfo_has_email = userinfo.contains_key("email");
+        let userinfo_has_email_verified = userinfo.get("email_verified").is_some_and(|v| !v.is_null());
+
+        let previous_phone = non_empty_string(&self.raw, "phone_number");
+        let userinfo_has_phone = userinfo.contains_key("phone_number");
+        let userinfo_has_phone_verified = userinfo
+            .get("phone_number_verified")
+            .is_some_and(|v| !v.is_null());
+
         for (key, value) in userinfo {
             if !PROTECTED_ID_CLAIMS.contains(&key.as_str()) {
                 self.raw.insert(key, value);
             }
         }
 
+        let new_email = non_empty_string(&self.raw, "email");
+        if userinfo_has_email && new_email != previous_email && !userinfo_has_email_verified {
+            self.raw.remove("email_verified");
+        }
+        let new_phone = non_empty_string(&self.raw, "phone_number");
+        if userinfo_has_phone && new_phone != previous_phone && !userinfo_has_phone_verified {
+            self.raw.remove("phone_number_verified");
+        }
+
         // Refresh typed fields from the merged claims map.
-        self.email = non_empty_string(&self.raw, "email");
+        self.email = new_email;
         self.email_verified = self.raw.get("email_verified").and_then(Value::as_bool);
         self.name = non_empty_string(&self.raw, "name");
         self.given_name = non_empty_string(&self.raw, "given_name");

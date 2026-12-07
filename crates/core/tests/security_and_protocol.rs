@@ -312,18 +312,28 @@ fn validates_all_id_token_claims_and_at_hash_and_token_size() {
         Err(OidcError::InvalidClaims(_))
     ));
 
-    // multi-aud WITH matching azp accepted (standard mode), rejected in require_single_audience mode
+    // multi-aud WITH matching azp is rejected by default (single-audience default & untrusted extra aud)
     let mut c = base_claims();
     c["aud"] = json!(["client-app", "other-app"]);
     c["azp"] = json!("client-app");
     let tok = sign_ed25519(&ed_kp, hdr.clone(), c);
-    assert!(verify_id_token(&tok, &keys, &base_options(vec![SigningAlgorithm::EdDsa])).is_ok());
-    let mut strict_opts = base_options(vec![SigningAlgorithm::EdDsa]);
-    strict_opts.require_single_audience = true;
     assert!(matches!(
-        verify_id_token(&tok, &keys, &strict_opts),
+        verify_id_token(&tok, &keys, &base_options(vec![SigningAlgorithm::EdDsa])),
         Err(OidcError::InvalidClaims(_))
     ));
+    // Even with `require_single_audience = false`, untrusted additional audiences are rejected.
+    let mut multi_untrusted = base_options(vec![SigningAlgorithm::EdDsa]);
+    multi_untrusted.require_single_audience = false;
+    assert!(matches!(
+        verify_id_token(&tok, &keys, &multi_untrusted),
+        Err(OidcError::InvalidClaims(_))
+    ));
+    // Multi-aud succeeds only when `require_single_audience = false`, every extra audience is
+    // explicitly listed in `trusted_audiences`, AND `azp == client_id`.
+    let mut multi_trusted = base_options(vec![SigningAlgorithm::EdDsa]);
+    multi_trusted.require_single_audience = false;
+    multi_trusted.trusted_audiences = vec!["other-app".to_owned()];
+    assert!(verify_id_token(&tok, &keys, &multi_trusted).is_ok());
 
     // single-aud WITH wrong azp rejected
     let mut c = base_claims();

@@ -75,11 +75,20 @@ pub struct HttpRequest {
     pub body: Option<Vec<u8>>,
 }
 
+/// Formats a URL for diagnostics without embedded credentials, query strings, or fragments.
+pub(crate) fn sanitize_url_for_diagnostics(url: &Url) -> String {
+    let host = url.host_str().unwrap_or("");
+    match url.port() {
+        Some(port) => format!("{}://{host}:{port}{}", url.scheme(), url.path()),
+        None => format!("{}://{host}{}", url.scheme(), url.path()),
+    }
+}
+
 impl fmt::Debug for HttpRequest {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.debug_struct("HttpRequest")
             .field("method", &self.method)
-            .field("url", &self.url.as_str())
+            .field("url", &sanitize_url_for_diagnostics(&self.url))
             .field("headers", &redacted_headers(&self.headers))
             .field("body_len", &self.body.as_ref().map(Vec::len))
             .finish()
@@ -157,22 +166,27 @@ pub trait HttpTransport: Send + Sync {
 
 /// Pure-Rust HTTPS transport built on `reqwest`, `rustls`, `ring`, and `webpki-roots`.
 ///
-/// Redirects are disabled (`reqwest::redirect::Policy::none()`) so client credentials and bearer
-/// tokens are never forwarded automatically across origins. Responses are read incrementally and
-/// rejected if they exceed `max_response_bytes`.
+/// Enforces `https://` on every outgoing request by default (unless
+/// [`Self::with_insecure_http_for_testing`] is opted into for local tests). Redirects are disabled
+/// (`reqwest::redirect::Policy::none()`) so client credentials and bearer tokens are never
+/// forwarded automatically across origins. Responses are read incrementally and rejected if they
+/// exceed `max_response_bytes`.
 #[derive(Clone, Debug)]
 pub struct ReqwestTransport {
     client: reqwest::Client,
     max_response_bytes: usize,
+    allow_insecure_http: bool,
 }
 
 impl ReqwestTransport {
-    /// Creates a new `ReqwestTransport` with the default 15-second timeout and 1 MiB response cap.
+    /// Creates a new `ReqwestTransport` with the default 15-second timeout, 1 MiB response cap,
+    /// and strict HTTPS enforcement.
     pub fn new() -> Result<Self> {
         Self::with_limits(DEFAULT_HTTP_TIMEOUT, DEFAULT_MAX_RESPONSE_BYTES)
     }
 
-    /// Creates a new `ReqwestTransport` with explicit timeout and response-size limits.
+    /// Creates a new `ReqwestTransport` with explicit timeout and response-size limits and strict
+    /// HTTPS enforcement.
     pub fn with_limits(timeout: Duration, max_response_bytes: usize) -> Result<Self> {
         if max_response_bytes == 0 {
             return Err(OidcError::Configuration(
@@ -202,13 +216,23 @@ impl ReqwestTransport {
         Ok(Self {
             client,
             max_response_bytes,
+            allow_insecure_http: false,
         })
+    }
+
+    /// Explicitly opts in to plain `http://` endpoints for local mock tests.
+    #[must_use]
+    pub const fn with_insecure_http_for_testing(mut self, allow: bool) -> Self {
+        self.allow_insecure_http = allow;
+        self
     }
 }
 
 impl HttpTransport for ReqwestTransport {
     fn send<'a>(&'a self, mut request: HttpRequest) -> HttpFuture<'a> {
         Box::pin(async move {
+            validate_endpoint_url(request.url.as_str(), self.allow_insecure_http)?;
+
             let mut builder = match request.method {
                 HttpMethod::Get => self.client.get(request.url.clone()),
                 HttpMethod::Post => self.client.post(request.url.clone()),
@@ -288,7 +312,9 @@ pub fn validate_endpoint_url(raw: &str, allow_insecure_http: bool) -> Result<Url
         return Err(OidcError::UnsafeUrl("endpoint URL must not be empty".to_owned()));
     }
     let url =
-        Url::parse(trimmed).map_err(|err| OidcError::UnsafeUrl(format!("invalid URL `{trimmed}`: {err}")))?;
+        Url::parse(trimmed).map_err(|err| OidcError::UnsafeUrl(format!("invalid endpoint URL: {err}")))?;
+
+    let safe_target = sanitize_url_for_diagnostics(&url);
 
     let scheme_ok = match url.scheme() {
         "https" => true,
@@ -302,25 +328,23 @@ pub fn validate_endpoint_url(raw: &str, allow_insecure_http: bool) -> Result<Url
 
     if !scheme_ok {
         return Err(OidcError::UnsafeUrl(format!(
-            "OIDC endpoint `{trimmed}` must use https://"
+            "OIDC endpoint `{safe_target}` must use https://"
         )));
     }
 
     if url.host().is_none() {
-        return Err(OidcError::UnsafeUrl(format!(
-            "OIDC endpoint `{trimmed}` is missing a host"
-        )));
+        return Err(OidcError::UnsafeUrl("OIDC endpoint is missing a host".to_owned()));
     }
 
     if !url.username().is_empty() || url.password().is_some() {
         return Err(OidcError::UnsafeUrl(format!(
-            "OIDC endpoint `{trimmed}` must not contain embedded credentials"
+            "OIDC endpoint `{safe_target}` must not contain embedded credentials"
         )));
     }
 
     if url.fragment().is_some() {
         return Err(OidcError::UnsafeUrl(format!(
-            "OIDC endpoint `{trimmed}` must not contain a URL fragment"
+            "OIDC endpoint `{safe_target}` must not contain a URL fragment"
         )));
     }
 

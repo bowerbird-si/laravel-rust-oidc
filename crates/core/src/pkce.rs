@@ -12,6 +12,7 @@ use url::Url;
 use zeroize::{Zeroize, ZeroizeOnDrop};
 
 use crate::error::{OidcError, Result};
+use crate::http::sanitize_url_for_diagnostics;
 
 /// Default number of random bytes used for `state`, `nonce`, and PKCE `code_verifier` (32 bytes = 256 bits).
 pub const DEFAULT_TOKEN_ENTROPY_BYTES: usize = 32;
@@ -53,12 +54,40 @@ impl fmt::Debug for AuthorizationState {
 }
 
 /// Output of building an OIDC authorization redirect request.
-#[derive(Debug, Clone)]
+///
+/// [`fmt::Debug`] redacts query parameters (which carry `state` and `nonce`) and delegates to
+/// [`AuthorizationState`]'s redacted formatter.
+#[derive(Clone)]
 pub struct AuthorizationRequest {
     /// Full authorization endpoint URL to redirect the user-agent to.
     pub url: Url,
     /// State to persist in the user's session and pass to [`crate::OidcClient::exchange_code`].
     pub state: AuthorizationState,
+}
+
+impl fmt::Debug for AuthorizationRequest {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("AuthorizationRequest")
+            .field("url", &sanitize_url_for_diagnostics(&self.url))
+            .field("state", &self.state)
+            .finish()
+    }
+}
+
+/// Validates an RFC 7636 §4.1 PKCE `code_verifier`: 43 to 128 unreserved ASCII characters
+/// (`A-Z`, `a-z`, `0-9`, `-`, `.`, `_`, `~`).
+pub fn validate_pkce_verifier(code_verifier: &str) -> Result<()> {
+    let len = code_verifier.len();
+    if !(43..=128).contains(&len)
+        || !code_verifier
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'.' | b'_' | b'~'))
+    {
+        return Err(OidcError::Configuration(
+            "PKCE `code_verifier` must be 43..=128 RFC 7636 unreserved ASCII characters".to_owned(),
+        ));
+    }
+    Ok(())
 }
 
 /// Generates a URL-safe random token with `num_bytes` bytes of CSPRNG entropy, encoded as
@@ -202,6 +231,20 @@ pub fn build_authorization_url(
     state: &AuthorizationState,
     extra_parameters: &[(String, String)],
 ) -> Result<Url> {
+    if state.state.is_empty() {
+        return Err(OidcError::Configuration(
+            "authorization `state` must not be empty".to_owned(),
+        ));
+    }
+
+    for (key, _) in authorization_endpoint.query_pairs() {
+        if RESERVED_AUTHORIZATION_PARAMETERS.contains(&key.as_ref()) {
+            return Err(OidcError::Configuration(format!(
+                "authorization endpoint query already contains reserved parameter `{key}`"
+            )));
+        }
+    }
+
     for (key, _) in extra_parameters {
         if RESERVED_AUTHORIZATION_PARAMETERS.contains(&key.as_str()) {
             return Err(OidcError::Configuration(format!(
@@ -209,6 +252,48 @@ pub fn build_authorization_url(
             )));
         }
     }
+
+    // Validate PKCE consistency: only `S256` is permitted, challenge and method must appear
+    // together, and any provided verifier must match the challenge.
+    let pkce_pair = match (
+        state.code_verifier.as_deref(),
+        state.code_challenge.as_deref(),
+        state.code_challenge_method.as_deref(),
+    ) {
+        (None, None, None) => None,
+        (Some(verifier), challenge_opt, method_opt) => {
+            validate_pkce_verifier(verifier)?;
+            if let Some(method) = method_opt
+                && method != "S256"
+            {
+                return Err(OidcError::Configuration(format!(
+                    "unsupported PKCE `code_challenge_method` `{method}`; only `S256` is permitted"
+                )));
+            }
+            let derived = pkce_s256_challenge(verifier);
+            if let Some(provided) = challenge_opt
+                && provided != derived
+            {
+                return Err(OidcError::Configuration(
+                    "PKCE `code_challenge` does not match `S256(code_verifier)`".to_owned(),
+                ));
+            }
+            Some((derived, "S256"))
+        }
+        (None, Some(challenge), Some("S256")) if !challenge.is_empty() => {
+            Some((challenge.to_owned(), "S256"))
+        }
+        (None, _, Some(method)) if method != "S256" => {
+            return Err(OidcError::Configuration(format!(
+                "unsupported PKCE `code_challenge_method` `{method}`; only `S256` is permitted"
+            )));
+        }
+        (None, _, _) => {
+            return Err(OidcError::Configuration(
+                "incomplete PKCE parameters on AuthorizationState".to_owned(),
+            ));
+        }
+    };
 
     let mut url = authorization_endpoint.clone();
     {
@@ -223,10 +308,7 @@ pub fn build_authorization_url(
             pairs.append_pair("nonce", nonce);
         }
 
-        if let (Some(challenge), Some(method)) = (
-            state.code_challenge.as_deref(),
-            state.code_challenge_method.as_deref(),
-        ) {
+        if let Some((ref challenge, method)) = pkce_pair {
             pairs.append_pair("code_challenge", challenge);
             pairs.append_pair("code_challenge_method", method);
         }

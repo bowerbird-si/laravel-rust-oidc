@@ -241,6 +241,9 @@ async fn conformance_urls_group() {
                 assert_eq!(actual_query, expected_query, "case `{id}` query mismatch");
             }
             Some("provider_metadata") => {
+                // Upstream Socialite metadata fixture (verified against PHP 8.4).
+                // The Laravel adapter's config-key mapping (`OidcConfig`) is verified directly
+                // against this fixture in `crates/laravel-rust-oidc/tests/adapter.rs`.
                 assert_eq!(expected["identifier"].as_str(), Some("OIDC"));
                 let keys: Vec<&str> = expected["additional_config_keys"]
                     .as_array()
@@ -302,6 +305,11 @@ async fn conformance_discovery_group() {
                 });
             assert_eq!(doc, exp_doc, "case `{id}` discovery document mismatch");
         } else {
+            assert_eq!(
+                expected["exception"].as_str(),
+                Some("SocialiteProviders\\OIDC\\ConfigurationFetchingException"),
+                "case `{id}` expected PHP ConfigurationFetchingException"
+            );
             assert!(
                 matches!(result, Err(OidcError::DiscoveryFailed(_))),
                 "case `{id}` expected DiscoveryFailed, got {result:?}"

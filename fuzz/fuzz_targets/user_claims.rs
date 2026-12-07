@@ -44,6 +44,9 @@ fuzz_target!(|data: &[u8]| {
 
     if let Some(info) = userinfo {
         let sub_before = user.sub.clone();
+        let email_before = user.email.clone();
+        let info_has_email = info.contains_key("email");
+        let info_has_ev = info.get("email_verified").is_some_and(|v| !v.is_null());
         let protected: Vec<(String, Option<Value>)> = [
             "iss", "sub", "aud", "azp", "exp", "iat", "nbf", "nonce", "at_hash",
         ]
@@ -52,6 +55,10 @@ fuzz_target!(|data: &[u8]| {
         .collect();
         if user.merge_userinfo(info).is_ok() {
             assert_eq!(user.sub, sub_before);
+            if info_has_email && user.email != email_before && !info_has_ev {
+                assert_eq!(user.email_verified, None);
+                assert!(!user.raw.contains_key("email_verified"));
+            }
             for (key, before) in protected {
                 assert_eq!(
                     user.raw.get(&key).cloned(),

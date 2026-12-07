@@ -122,13 +122,23 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     )?;
 
     let auth = client.authorization_url(&[]).await?;
+    // Persist `auth.state` in the user's session before redirecting the browser to `auth.url`.
+    let saved_state = auth.state;
     if let Ok(mut guard) = shared_nonce.lock() {
-        *guard = auth.state.nonce.clone().unwrap_or_default();
+        *guard = saved_state.nonce.clone().unwrap_or_default();
     }
 
-    let returned_state = auth.state.state.clone();
+    // Simulate the identity provider redirecting the browser back with `code` and `state` query
+    // parameters; in a web handler, read both from the incoming callback request and consume
+    // `saved_state` from the session.
+    let returned_state = auth
+        .url
+        .query_pairs()
+        .find(|(k, _)| k == "state")
+        .map(|(_, v)| v.into_owned())
+        .unwrap_or_default();
     let user = client
-        .exchange_code("demo-auth-code", &returned_state, &auth.state)
+        .exchange_code("demo-auth-code", &returned_state, &saved_state)
         .await?;
 
     let logout = client

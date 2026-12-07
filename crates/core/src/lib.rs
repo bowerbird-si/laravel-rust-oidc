@@ -58,10 +58,11 @@ pub use jwt::{
     Audience, DEFAULT_CLOCK_SKEW, DEFAULT_MAX_IAT_AGE, DEFAULT_MAX_TOKEN_BYTES, IdTokenClaims, JwtHeader,
     ValidationOptions, VerifiedIdToken, compute_at_hash, verify_id_token, verify_jws_signature,
 };
-pub use logout::{LogoutParams, build_logout_url};
+pub use logout::{LogoutParams, RESERVED_LOGOUT_PARAMETERS, build_logout_url};
 pub use pkce::{
-    AuthorizationRequest, AuthorizationState, DEFAULT_TOKEN_ENTROPY_BYTES, build_authorization_url,
-    generate_authorization_state, generate_random_token, pkce_s256_challenge, verify_state,
+    AuthorizationRequest, AuthorizationState, DEFAULT_TOKEN_ENTROPY_BYTES, RESERVED_AUTHORIZATION_PARAMETERS,
+    build_authorization_url, generate_authorization_state, generate_random_token, pkce_s256_challenge,
+    validate_pkce_verifier, verify_state,
 };
 pub use token::{TokenEndpointAuthMethod, TokenResponse};
 pub use user::{OidcTokens, OidcUser, extract_claim};

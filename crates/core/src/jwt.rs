@@ -1,5 +1,6 @@
 //! Strict JWT header validation, signature verification, and OIDC ID token claim checking.
 
+use std::fmt;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use base64::Engine;
@@ -7,6 +8,7 @@ use base64::engine::general_purpose::URL_SAFE_NO_PAD;
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
 use subtle::ConstantTimeEq;
+use zeroize::Zeroize;
 
 use crate::algorithm::SigningAlgorithm;
 use crate::error::{OidcError, Result};
@@ -19,16 +21,19 @@ pub const DEFAULT_MAX_TOKEN_BYTES: usize = 64 * 1024;
 /// Default allowed clock skew for `exp`, `nbf`, and `iat` checks (60 seconds).
 pub const DEFAULT_CLOCK_SKEW: Duration = Duration::from_secs(60);
 
+/// Largest accepted `clock_skew` (10 minutes). Larger values would let expired tokens through.
+pub const MAX_CLOCK_SKEW: Duration = Duration::from_secs(600);
+
 /// Default maximum age for `iat` claims (24 hours, matching BookStack `OidcIdToken`).
 pub const DEFAULT_MAX_IAT_AGE: Duration = Duration::from_secs(86_400);
 
 /// JOSE header parameters that are always rejected: embedded or remote keys and certificates.
 const FORBIDDEN_HEADER_PARAMETERS: [&str; 4] = ["jwk", "jku", "x5u", "x5c"];
 
-/// JWT `typ` values that identify a token which is not an ID token (RFC 9068, RFC 8417,
-/// OIDC Back-Channel Logout, RFC 9449). Compared case-insensitively, with or without the
-/// `application/` prefix (RFC 7515 §4.1.9).
-const NON_ID_TOKEN_TYPES: [&str; 4] = ["at+jwt", "logout+jwt", "secevent+jwt", "dpop+jwt"];
+/// Accepted explicit JWT `typ` values for OIDC ID tokens after lowercasing and stripping an
+/// optional `application/` prefix (RFC 7515 §4.1.9). Absent `typ` is also accepted per OIDC Core.
+/// Every other explicit type (`at+jwt`, `logout+jwt`, `secevent+jwt`, `dpop+jwt`, etc.) is rejected.
+const ACCEPTED_ID_TOKEN_TYPES: [&str; 1] = ["jwt"];
 
 /// Parsed and validated JWS header.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -121,7 +126,9 @@ pub struct VerifiedIdToken {
 }
 
 /// Policy and contextual inputs for ID token verification.
-#[derive(Debug, Clone)]
+///
+/// `expected_nonce` and `access_token` are redacted in [`fmt::Debug`] and zeroized on drop.
+#[derive(Clone)]
 pub struct ValidationOptions {
     /// Expected exact `iss` value.
     pub issuer: String,
@@ -133,23 +140,58 @@ pub struct ValidationOptions {
     pub expected_nonce: Option<String>,
     /// Accompanying OAuth `access_token`, used to verify `at_hash` when present in the token.
     pub access_token: Option<String>,
-    /// Allowed clock skew for `exp`, `nbf`, and `iat` (default: 60s).
+    /// Allowed clock skew for `exp`, `nbf`, and `iat` (default: 60s, capped at [`MAX_CLOCK_SKEW`]).
     pub clock_skew: Duration,
     /// Require the `iat` claim to be present (default: `true`).
     pub require_iat: bool,
     /// Maximum accepted age of `iat` relative to `now` (default: 24h; `None` disables age check).
     pub max_iat_age: Option<Duration>,
-    /// Require `aud` to contain exactly one entry (BookStack strictness; default: `false`,
-    /// which allows multiple audiences when `azp == client_id` per OIDC Core §3.1.3.7).
+    /// Require `aud` to contain only `client_id` (default: `true`, matching BookStack
+    /// `OidcIdToken` and OIDC Core §3.1.3.7). Set to `false` together with
+    /// [`Self::trusted_audiences`] to allow explicitly trusted additional audiences with
+    /// `azp == client_id`.
     pub require_single_audience: bool,
+    /// Explicit allowlist of additional trusted audiences permitted alongside `client_id` when
+    /// [`Self::require_single_audience`] is `false` (OIDC Core §3.1.3.7 step 3).
+    pub trusted_audiences: Vec<String>,
     /// Maximum allowed byte length of the compact JWS string (default: 64 KiB).
     pub max_token_bytes: usize,
     /// Optional explicit Unix timestamp in seconds for deterministic testing.
     pub now_unix_secs: Option<i64>,
 }
 
+impl fmt::Debug for ValidationOptions {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("ValidationOptions")
+            .field("issuer", &self.issuer)
+            .field("client_id", &self.client_id)
+            .field("allowed_algorithms", &self.allowed_algorithms)
+            .field(
+                "expected_nonce",
+                &self.expected_nonce.as_ref().map(|_| "[REDACTED]"),
+            )
+            .field("access_token", &self.access_token.as_ref().map(|_| "[REDACTED]"))
+            .field("clock_skew", &self.clock_skew)
+            .field("require_iat", &self.require_iat)
+            .field("max_iat_age", &self.max_iat_age)
+            .field("require_single_audience", &self.require_single_audience)
+            .field("trusted_audiences", &self.trusted_audiences)
+            .field("max_token_bytes", &self.max_token_bytes)
+            .field("now_unix_secs", &self.now_unix_secs)
+            .finish()
+    }
+}
+
+impl Drop for ValidationOptions {
+    fn drop(&mut self) {
+        self.expected_nonce.zeroize();
+        self.access_token.zeroize();
+    }
+}
+
 impl ValidationOptions {
-    /// Creates validation options with safe defaults (`RS256` pinned, 60s skew, 64 KiB cap).
+    /// Creates validation options with safe defaults (`RS256` pinned, single audience, 60s skew,
+    /// 64 KiB cap).
     #[must_use]
     pub fn new(issuer: impl Into<String>, client_id: impl Into<String>) -> Self {
         Self {
@@ -161,7 +203,8 @@ impl ValidationOptions {
             clock_skew: DEFAULT_CLOCK_SKEW,
             require_iat: true,
             max_iat_age: Some(DEFAULT_MAX_IAT_AGE),
-            require_single_audience: false,
+            require_single_audience: true,
+            trusted_audiences: Vec::new(),
             max_token_bytes: DEFAULT_MAX_TOKEN_BYTES,
             now_unix_secs: None,
         }
@@ -192,14 +235,15 @@ pub fn verify_id_token(
     let (header, raw_payload) =
         verify_jws_signature(token, keys, &options.allowed_algorithms, options.max_token_bytes)?;
 
-    // Token-substitution defence: an access token, logout token, or other JWT signed by the same
-    // provider for this client must never be accepted as an ID token.
+    // Token-substitution defence: allow absent `typ` or explicit generic `JWT` (`application/jwt`),
+    // and reject any other explicit media type (such as `at+jwt`, `logout+jwt`, `secevent+jwt`,
+    // `dpop+jwt`, `oauth-authz-req+jwt`, or custom explicit types).
     if let Some(typ) = header.typ.as_deref() {
         let lowered = typ.to_ascii_lowercase();
         let media = lowered.strip_prefix("application/").unwrap_or(&lowered);
-        if NON_ID_TOKEN_TYPES.contains(&media) {
+        if !ACCEPTED_ID_TOKEN_TYPES.contains(&media) {
             return Err(OidcError::InvalidToken(format!(
-                "JWT `typ` `{typ}` is not an ID token"
+                "JWT `typ` `{typ}` is not an accepted ID token type"
             )));
         }
     }
@@ -221,6 +265,12 @@ pub fn verify_jws_signature(
     if allowed_algorithms.is_empty() {
         return Err(OidcError::Configuration(
             "allowed_algorithms must not be empty".to_owned(),
+        ));
+    }
+
+    if max_token_bytes == 0 {
+        return Err(OidcError::Configuration(
+            "max_token_bytes must be greater than zero".to_owned(),
         ));
     }
 
@@ -320,16 +370,17 @@ pub fn verify_jws_signature(
             .filter(|k| k.kid() == Some(requested_kid.as_str()))
             .collect();
         if matched.is_empty() {
-            // If a single static key was configured with no `kid`, allow falling back to it;
-            // otherwise report UnknownKeyId so JWKS rotation can refresh once.
-            let unlabelled: Vec<&VerificationKey> = keys
+            // Only fall back to unlabelled static keys (e.g. a configured PEM `jwt_public_key`).
+            // Never fall back to unlabelled remote JWKS keys, so a rotated `kid` always returns
+            // `UnknownKeyId` and triggers rate-limited JWKS refresh recovery.
+            let unlabelled_static: Vec<&VerificationKey> = keys
                 .iter()
-                .filter(|k| k.kid().is_none() && k.is_compatible_with(pinned_alg))
+                .filter(|k| !k.is_from_jwks() && k.kid().is_none() && k.is_compatible_with(pinned_alg))
                 .collect();
-            if unlabelled.is_empty() {
+            if unlabelled_static.is_empty() {
                 return Err(OidcError::UnknownKeyId(requested_kid.clone()));
             }
-            unlabelled
+            unlabelled_static
         } else {
             matched
         }
@@ -383,6 +434,12 @@ fn validate_id_token_claims(
     algorithm: SigningAlgorithm,
     options: &ValidationOptions,
 ) -> Result<IdTokenClaims> {
+    if options.clock_skew > MAX_CLOCK_SKEW {
+        return Err(OidcError::Configuration(format!(
+            "clock_skew must not exceed {} seconds",
+            MAX_CLOCK_SKEW.as_secs()
+        )));
+    }
     let now = options.current_unix_secs()?;
     let skew = i64::try_from(options.clock_skew.as_secs()).unwrap_or(60);
 
@@ -405,7 +462,7 @@ fn validate_id_token_claims(
         .filter(|s| !s.is_empty())
         .ok_or_else(|| OidcError::InvalidClaims("missing or empty `sub` claim".to_owned()))?;
 
-    // 3. aud contains client_id + azp rules (OIDC Core §3.1.3.7 #3-5)
+    // 3. aud contains client_id + untrusted-audience rejection + azp rules (OIDC Core §3.1.3.7 #3-5)
     let aud_val = raw
         .get("aud")
         .ok_or_else(|| OidcError::InvalidClaims("missing `aud` claim".to_owned()))?;
@@ -422,6 +479,13 @@ fn validate_id_token_claims(
             "`aud` claim contains {} entries, expected exactly 1",
             aud.len()
         )));
+    }
+    for entry in aud.as_vec() {
+        if entry != options.client_id && !options.trusted_audiences.iter().any(|t| t == entry) {
+            return Err(OidcError::InvalidClaims(
+                "`aud` claim contains an untrusted additional audience".to_owned(),
+            ));
+        }
     }
 
     let azp = match raw.get("azp") {

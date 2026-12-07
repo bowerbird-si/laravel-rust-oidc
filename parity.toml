@@ -73,13 +73,15 @@ tests = [
 
 [[ability]]
 id = "token-exchange"
-upstream = "Provider::getAccessTokenResponse() (authorization_code grant)"
-status = "covered"
+upstream = "Provider::getAccessTokenResponse() (authorization_code grant, client_secret_post default)"
+status = "diverged"
 core = true
+reason = "Both RFC 6749 token-endpoint auth methods are implemented and tested against PHP fixtures, but Rust defaults to `ClientSecretBasic` (RFC 6749 §2.3.1 / BookStack) instead of PHP Socialite's `client_secret_post` (opt-in via `TokenEndpointAuthMethod::ClientSecretPost` or `OIDC_TOKEN_AUTH_METHOD=client_secret_post`) and requires a `Bearer` `token_type` per OIDC Core §3.1.3.3."
 tests = [
   "crates/core/tests/conformance.rs::conformance_user_group",
   "conformance/cases/user.json#callback-full-verified-flow",
   "crates/core/tests/security_and_protocol.rs::token_exchange_sends_pkce_verifier_and_basic_or_post_client_auth",
+  "crates/core/tests/hardening.rs::lower_level_entry_points_enforce_https_clock_skew_token_type_and_userinfo_content_type",
 ]
 
 [[ability]]
@@ -119,7 +121,7 @@ id = "mandatory-jwt-verification"
 upstream = "Provider::$verifyJwt = false / verify_jwt config bypass to unsigned base64 decoding"
 status = "diverged"
 core = true
-reason = "Security hardening: Rust always requires cryptographic signature verification against pinned asymmetric algorithms and never falls back to unverified base64 payload decoding. It also rejects embedded-key headers (`jwk`, `jku`, `x5u`, `x5c`), `crit`, duplicate JSON members and non-ID-token `typ` values, which firebase/php-jwt accepts."
+reason = "Security hardening: Rust always requires cryptographic signature verification against pinned asymmetric algorithms and never falls back to unverified base64 payload decoding. It also rejects embedded-key headers (`jwk`, `jku`, `x5u`, `x5c`), `crit`, duplicate JSON members, parameterized `id-RSASSA-PSS` SPKI keys, and any explicit ID-token `typ` other than generic `JWT`/`application/jwt`, which firebase/php-jwt accepts."
 tests = [
   "crates/core/tests/security_and_protocol.rs::rejects_alg_none_all_cases_hs_key_confusion_unpinned_alg_crit_and_header_injection",
   "crates/core/tests/hardening.rs::embedded_key_and_certificate_headers_are_rejected",
@@ -132,11 +134,12 @@ id = "strict-issuer-and-claim-validation"
 upstream = "Provider::getOpenIdConfig() and verifyAndDecodeJWT() (no issuer, aud, azp or iat checks; http:// base URLs allowed)"
 status = "diverged"
 core = true
-reason = "Security hardening per OIDC Core §3.1.3.7 and Discovery §4.3: the discovery `issuer` and the ID token `iss` must equal the configured issuer exactly (trailing slash included), `aud` must contain `client_id` with `azp` checked, `exp` and `iat` are required, and every endpoint must use https://. PHP checks only the signature-library defaults (`exp`, `nbf`, `iat`) and accepts http:// URLs."
+reason = "Security hardening per OIDC Core §3.1.3.7 and Discovery §4.3: the discovery `issuer` and the ID token `iss` must equal the configured issuer exactly (trailing slash included), `aud` defaults to single-audience `client_id` and rejects any additional audience not listed in `trusted_audiences` (with `azp == client_id`), `exp` and `iat` are required with clock skew capped at 10 minutes even on direct `verify_id_token` calls, and every endpoint (including direct `ReqwestTransport::send`) requires https://."
 tests = [
   "crates/core/tests/hardening.rs::claim_validation_edge_cases",
   "crates/core/tests/hardening.rs::discovery_tolerates_null_lists_but_keeps_exact_issuer",
   "crates/core/tests/hardening.rs::configuration_bounds_fail_closed",
+  "crates/core/tests/hardening.rs::lower_level_entry_points_enforce_https_clock_skew_token_type_and_userinfo_content_type",
   "crates/core/tests/security_and_protocol.rs::validates_all_id_token_claims_and_at_hash_and_token_size",
 ]
 
@@ -145,9 +148,10 @@ id = "reserved-authorization-parameters"
 upstream = "Provider::getCodeFields() array_merge($fields, $this->parameters) (with() may override protocol fields)"
 status = "diverged"
 core = false
-reason = "Security hardening: extra authorization parameters may not set `client_id`, `redirect_uri`, `scope`, `response_type`, `state`, `nonce`, `code_challenge` or `code_challenge_method`; PHP lets `with()` override them, which can disable PKCE or swap the CSRF state. Rust returns `OidcError::Configuration` instead."
+reason = "Security hardening: extra authorization parameters and existing endpoint query parameters may not set `client_id`, `redirect_uri`, `scope`, `response_type`, `state`, `nonce`, `code_challenge`, or `code_challenge_method` (and `end_session_endpoint` may not pre-populate managed logout parameters); caller-supplied `AuthorizationState` must satisfy configured nonce/PKCE `S256` invariants."
 tests = [
   "crates/core/tests/hardening.rs::reserved_authorization_parameters_cannot_be_overridden",
+  "crates/core/tests/hardening.rs::caller_supplied_state_enforces_nonce_pkce_s256_and_rejects_endpoint_query_collisions",
 ]
 
 [[ability]]
@@ -155,12 +159,14 @@ id = "userinfo-fallback-and-bearer-auth"
 upstream = "Provider::getUserByToken() and email-missing UserInfo fallback"
 status = "diverged"
 core = true
-reason = "Security hardening: Rust transmits the access token in the `Authorization: Bearer` header per RFC 6750 §2.1 instead of `?access_token=` in the query string, and enforces `userinfo.sub == id_token.sub` per OIDC Core §5.3.4. UserInfo claims are merged into the verified ID token claims (ID token protocol claims are kept) instead of replacing them as PHP does."
+reason = "Security hardening: Rust transmits the access token in the `Authorization: Bearer` header per RFC 6750 §2.1 instead of `?access_token=` in the query string, requires `application/json` (or `+json`) or signed `application/jwt` content types, enforces `userinfo.sub == id_token.sub` per OIDC Core §5.3.4, merges UserInfo into verified ID token claims while preserving protocol claims, and clears `email_verified` whenever UserInfo changes `email` without supplying a new verification status."
 tests = [
   "crates/core/tests/conformance.rs::conformance_user_group",
   "conformance/cases/user.json#callback-userinfo-fallback-for-missing-email",
   "conformance/cases/user.json#callback-empty-email-rejected",
   "crates/core/tests/security_and_protocol.rs::discovery_issuer_mismatch_and_userinfo_sub_mismatch_and_signed_userinfo",
+  "crates/core/tests/hardening.rs::userinfo_merge_clears_email_verified_when_email_changes_without_status",
+  "crates/core/tests/hardening.rs::concurrent_discovery_failures_coalesce_and_jwks_rotation_works_with_unlabelled_keys_and_userinfo",
 ]
 
 [[ability]]
@@ -185,5 +191,6 @@ tests = [
   "crates/laravel-rust-oidc/tests/adapter.rs::oidc_config_loads_kovah_and_bookstack_env_vars_and_redacts_secret",
   "crates/laravel-rust-oidc/tests/adapter.rs::oidc_config_accepts_bookstack_env_aliases_and_rejects_disallowed_algorithms",
   "crates/laravel-rust-oidc/tests/adapter.rs::service_provider_discovers_oidc_config_section",
+  "crates/laravel-rust-oidc/tests/adapter.rs::adapter_maps_php_provider_metadata_fixture_config_keys",
   "crates/core/tests/hardening.rs::exchange_code_fails_closed_when_saved_nonce_or_verifier_is_missing",
 ]

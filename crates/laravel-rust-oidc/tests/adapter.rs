@@ -86,3 +86,42 @@ fn service_provider_discovers_oidc_config_section() {
     assert_eq!(section.base_url, "https://idp.example.com");
     assert_eq!(section.client_id, "client-1");
 }
+
+#[test]
+fn adapter_maps_php_provider_metadata_fixture_config_keys() {
+    let fixture_path =
+        std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../conformance/fixtures/urls.json");
+    let raw = std::fs::read_to_string(&fixture_path)
+        .unwrap_or_else(|e| panic!("failed to read {}: {e}", fixture_path.display()));
+    let doc: serde_json::Value = serde_json::from_str(&raw).unwrap_or_else(|e| panic!("{e}"));
+    let meta = doc["cases"]
+        .as_array()
+        .and_then(|arr| arr.iter().find(|c| c["id"] == "provider-metadata-constants"))
+        .unwrap_or_else(|| panic!("missing provider-metadata-constants fixture"));
+    let php_keys: Vec<&str> = meta["out"]["additional_config_keys"]
+        .as_array()
+        .map(|a| a.iter().filter_map(serde_json::Value::as_str).collect())
+        .unwrap_or_default();
+    assert_eq!(
+        php_keys,
+        vec!["base_url", "scopes", "verify_jwt", "jwt_public_key"]
+    );
+
+    // `base_url`, `scopes`, and `jwt_public_key` map to `OidcConfig`; `verify_jwt` is intentionally
+    // omitted because cryptographic verification is always mandatory in Rust.
+    let env = Env::from_iter([
+        ("OIDC_BASE_URL", "https://idp.example.com"),
+        ("OIDC_CLIENT_ID", "client-1"),
+        ("OIDC_CLIENT_SECRET", "secret-1"),
+        ("OIDC_REDIRECT_URI", "https://app.example.com/callback"),
+        ("OIDC_SCOPES", "openid email profile"),
+        (
+            "OIDC_JWT_PUBLIC_KEY",
+            "-----BEGIN PUBLIC KEY-----\n...\n-----END PUBLIC KEY-----",
+        ),
+    ]);
+    let cfg = OidcConfig::from_env(&env);
+    assert_eq!(cfg.base_url, "https://idp.example.com");
+    assert_eq!(cfg.scopes, vec!["openid", "email", "profile"]);
+    assert!(cfg.jwt_public_key.is_some());
+}
