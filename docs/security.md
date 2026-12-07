@@ -37,4 +37,9 @@ Every `OidcClient` verifies ID tokens and signed UserInfo JWTs exclusively again
 
 ## Reporting vulnerabilities
 
-See the repository [security policy](../SECURITY.md) for how to report a vulnerability privately.
+See the repository [security policy](../SECURITY.md) for how to report a vulnerability privately, and [design/threat-model.md](../design/threat-model.md) for the full threat analysis.
+
+## Next steps
+
+- Copy session-handling and offline test patterns from the [Cookbook](cookbook.md).
+- Diagnose verification and discovery errors in [Troubleshooting](troubleshooting.md).

@@ -1,0 +1,115 @@
+# The package's home page on oss.bowerbird.si (the docs site reads it at a pinned commit). The docs overview is
+# docs/index.md. Keep the claims in step with the README; every example here is checked against it.
+
+tagline = "OpenID Connect 1.0 sign-in, discovery, PKCE, and mandatory JWT verification for Laravel for Rust."
+lead = "Rust port of kovah/laravel-socialite-oidc v0.8.0 verified against 24 PHP fixtures, built on pure-Rust ring and rustls with no OpenSSL dependency. Pin asymmetric signing algorithms, cache discovery and JWKS, merge UserInfo claims safely, and integrate with Laravel for Rust 0.2."
+install = "cargo add laravel-rust-oidc"
+
+[[feature]]
+title = "Mandatory JWT verification"
+text = "Every ID token and signed UserInfo JWT is verified against pinned asymmetric algorithms (`RS256` default; opt-in `RS*`, `PS*`, `ES*`, `EdDSA`), rejecting `alg: none`, `HS*`, `crit`, and embedded key headers."
+
+[[feature]]
+title = "Discovery, PKCE S256, and JWKS cache"
+text = "Fetches `.well-known/openid-configuration` with exact issuer checks, generates CSPRNG `state`, `nonce`, and PKCE `S256` verifiers, and caches JWKS with single-flight unknown-`kid` refresh."
+
+[[feature]]
+title = "Pure-Rust TLS and hardened HTTP"
+text = "Built on `rustls`, `ring`, and `webpki-roots` with `#![forbid(unsafe_code)]` and no OpenSSL. Enforces HTTPS, disables HTTP redirects, applies a 15-second timeout, and caps responses at 1 MiB."
+
+[[feature]]
+title = "Safe UserInfo and nested claims"
+text = "Sends `Authorization: Bearer` (never a query token), enforces `userinfo.sub == id_token.sub`, preserves ID token protocol claims, and exposes dot-path helpers like `claim_string_list` and `display_name`."
+
+[[feature]]
+title = "Laravel for Rust 0.2 adapter"
+text = "Register `OidcServiceProvider` to load `OidcConfig` from `kovah` and BookStack `OIDC_*` variables, validate configuration at boot, and inject a singleton `OidcClient`."
+
+[[feature]]
+title = "Framework-free core and offline tests"
+text = "Depend on `laravel-rust-oidc-core` directly for `OidcClient`, `OidcClientConfig`, static PEM/JWK keys, custom `HttpTransport`, and deterministic `now_unix_secs` testing."
+
+[[example]]
+title = "Redirect and callback exchange"
+text = "Generate `AuthorizationState` for the user's session, redirect to the identity provider, consume the state once on callback, and read nested role claims."
+lang = "rust"
+code = """
+use laravel_rust_oidc::{AuthorizationState, OidcClient, OidcError, OidcUser};
+
+async fn start_login(
+    client: &OidcClient,
+    save_state: impl FnOnce(AuthorizationState),
+) -> laravel_rust_oidc::Result<String> {
+    let auth = client.authorization_url(&[]).await?;
+    save_state(auth.state);
+    Ok(auth.url.to_string())
+}
+
+async fn handle_callback(
+    client: &OidcClient,
+    code: &str,
+    returned_state: &str,
+    take_saved_state: impl FnOnce() -> Option<AuthorizationState>,
+) -> laravel_rust_oidc::Result<OidcUser> {
+    let saved_state = take_saved_state().ok_or(OidcError::InvalidState)?;
+    let user = client.exchange_code(code, returned_state, &saved_state).await?;
+    let _roles = user.claim_string_list("realm_access.roles");
+    Ok(user)
+}
+"""
+
+[[example]]
+title = "Laravel for Rust service provider"
+text = "Register `OidcServiceProvider` once to discover `OIDC_*` variables and bind `OidcClient` as a validated singleton."
+lang = "rust"
+code = """
+use laravel::foundation::Application;
+use laravel_rust_oidc::OidcServiceProvider;
+
+let _builder = Application::configure().with_providers(|providers| {
+    providers.add(OidcServiceProvider::new());
+});
+"""
+
+[[example]]
+title = "RP-Initiated Logout redirect"
+text = "Build an end-session redirect URL using the verified ID token hint when the provider advertises `end_session_endpoint`."
+lang = "rust"
+code = """
+use laravel_rust_oidc::{LogoutParams, OidcClient, OidcUser};
+
+async fn build_logout_redirect(client: &OidcClient, user: &OidcUser) -> Option<String> {
+    client
+        .logout_url(&LogoutParams {
+            id_token_hint: user.tokens.id_token.as_deref(),
+            post_logout_redirect_uri: Some("https://app.example.com/"),
+            client_id: None,
+            state: None,
+        })
+        .await
+        .ok()
+        .map(|url| url.to_string())
+}
+"""
+
+[[example]]
+title = "Manual endpoints with static key"
+text = "Pin `ES256` or `EdDSA` and verify against a static PEM or JWK key when an identity provider does not expose discovery."
+lang = "rust"
+code = """
+use laravel_rust_oidc::{OidcClient, OidcClientConfig, SigningAlgorithm, VerificationKey};
+
+let mut cfg = OidcClientConfig::new(
+    "https://idp.example.com",
+    "my-app",
+    "client-secret",
+    "https://app.example.com/auth/oidc/callback",
+);
+cfg.discover = false;
+cfg.authorization_endpoint = Some("https://idp.example.com/authorize".to_owned());
+cfg.token_endpoint = Some("https://idp.example.com/token".to_owned());
+cfg.allowed_algorithms = vec![SigningAlgorithm::EdDsa];
+cfg.static_keys = vec![VerificationKey::from_pem_or_jwk(public_key_pem_or_jwk)?];
+
+let client = OidcClient::new(cfg)?;
+"""

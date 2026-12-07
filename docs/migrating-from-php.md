@@ -57,3 +57,9 @@ Map configuration keys, provider methods, and exception types from `kovah/larave
 5. **Token-endpoint authentication default (`token-exchange`):** PHP Socialite defaults to `client_secret_post`. Rust defaults to RFC 6749 §2.3.1 `client_secret_basic` (matching BookStack) and supports `client_secret_post` via `OIDC_TOKEN_AUTH_METHOD=client_secret_post` or `TokenEndpointAuthMethod::ClientSecretPost`.
 6. **Reserved authorization and logout parameters (`reserved-authorization-parameters`):** `Socialite::driver('oidc')->with([...])` can override `state`, `nonce` or the PKCE fields in PHP. `authorization_url(&[...])`, `build_authorization_url`, and `build_logout_url` return `OidcError::Configuration` when extra parameters or existing endpoint queries collide with managed protocol parameters; set scopes through `OIDC_SCOPES` instead.
 7. **UserInfo is merged safely, not substituted:** when the ID token has no email, PHP replaces the whole claim set with the UserInfo response. Rust accepts `application/json` (or `+json`) and signed `application/jwt` responses, merges UserInfo into the verified ID token claims while keeping `iss`, `sub`, `aud`, `azp`, `exp`, `iat`, `nbf`, `nonce` and `at_hash` from the ID token, and clears `email_verified` whenever UserInfo changes `email` without providing a new verification status.
+
+## Next steps
+
+- Copy worked session, claim, logout, and test patterns from the [Cookbook](cookbook.md).
+- Review algorithm pinning and HTTP bounds in [Security](security.md).
+- Look up `OidcError` variants and provider quirks in [Troubleshooting](troubleshooting.md).
