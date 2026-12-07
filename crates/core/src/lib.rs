@@ -9,7 +9,8 @@
 //! - **Signature verification is always mandatory**: unverified base64 payload decoding is never
 //!   permitted.
 //! - **Algorithm pinning**: clients pin `allowed_algorithms` (default `[SigningAlgorithm::Rs256]`).
-//!   `alg: "none"`, symmetric `HS*`, unknown `crit` headers, and embedded `jwk`/`jku`/`x5u` headers
+//!   `alg: "none"`, symmetric `HS*`, unknown `crit` headers, embedded `jwk`/`jku`/`x5u`/`x5c` headers, and duplicate JSON
+//!   member names
 //!   are unconditionally rejected.
 //! - **HTTPS by default**: discovery, JWKS, token, UserInfo, and end-session endpoints require
 //!   `https://` unless `allow_insecure_http_for_testing` is explicitly opted into.
@@ -37,11 +38,12 @@ pub mod jwk;
 pub mod jwt;
 pub mod logout;
 pub mod pkce;
+mod strict_json;
 pub mod token;
 pub mod user;
 
 pub use algorithm::SigningAlgorithm;
-pub use client::{DEFAULT_DISCOVERY_CACHE_TTL, OidcClient, OidcClientConfig, default_scopes};
+pub use client::{DEFAULT_DISCOVERY_CACHE_TTL, MAX_CLOCK_SKEW, OidcClient, OidcClientConfig, default_scopes};
 pub use discovery::{OidcDiscovery, discovery_url};
 pub use error::{OidcError, Result};
 pub use http::{

@@ -12,8 +12,9 @@ use ring::signature::{
     RSA_PSS_2048_8192_SHA384, RSA_PSS_2048_8192_SHA512, RsaPublicKeyComponents, UnparsedPublicKey,
 };
 use serde::{Deserialize, Serialize};
+use serde_json::Value;
 use spki::SubjectPublicKeyInfoRef;
-use tokio::sync::RwLock;
+use tokio::sync::{Mutex, MutexGuard, RwLock};
 
 use crate::algorithm::SigningAlgorithm;
 use crate::error::{OidcError, Result};
@@ -80,18 +81,42 @@ pub struct JwkSet {
     pub keys: Vec<Jwk>,
 }
 
+#[derive(Deserialize)]
+struct RawJwkSet {
+    keys: Vec<Value>,
+}
+
 impl JwkSet {
     /// Parses a JWKS document from JSON bytes and enforces [`MAX_JWKS_KEYS`].
+    ///
+    /// The document must be an object with a `keys` array of at most [`MAX_JWKS_KEYS`] entries.
+    /// Individual entries that are not well-formed JWK objects (for example a `key_ops` string
+    /// instead of an array) are skipped instead of failing the whole set, so one odd key published
+    /// by a provider cannot lock every login out.
+    ///
+    /// ```
+    /// use laravel_rust_oidc_core::JwkSet;
+    ///
+    /// let set = JwkSet::from_json_bytes(br#"{"keys":[{"kty":"oct","k":"AA"},{"kty":7}]}"#).unwrap();
+    /// assert_eq!(set.keys.len(), 1);
+    /// assert!(set.verification_keys().is_empty());
+    /// assert!(JwkSet::from_json_bytes(b"[]").is_err());
+    /// ```
     pub fn from_json_bytes(bytes: &[u8]) -> Result<Self> {
-        let set: Self = serde_json::from_slice(bytes)
+        let raw: RawJwkSet = serde_json::from_slice(bytes)
             .map_err(|err| OidcError::JwksFailed(format!("invalid JWKS JSON: {err}")))?;
-        if set.keys.len() > MAX_JWKS_KEYS {
+        if raw.keys.len() > MAX_JWKS_KEYS {
             return Err(OidcError::JwksFailed(format!(
                 "JWKS contains {} keys, exceeding maximum of {MAX_JWKS_KEYS}",
-                set.keys.len()
+                raw.keys.len()
             )));
         }
-        Ok(set)
+        let keys = raw
+            .keys
+            .into_iter()
+            .filter_map(|value| serde_json::from_value::<Jwk>(value).ok())
+            .collect();
+        Ok(Self { keys })
     }
 
     /// Converts all eligible signature-verification keys in this set into [`VerificationKey`]s.
@@ -110,7 +135,13 @@ impl JwkSet {
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 enum KeyMaterial {
-    Rsa { n: Vec<u8>, e: Vec<u8> },
+    /// RSA public key. `pss_only` is set for `id-RSASSA-PSS` SPKI keys, which RFC 4055 §1.2
+    /// restricts to RSASSA-PSS signatures.
+    Rsa {
+        n: Vec<u8>,
+        e: Vec<u8>,
+        pss_only: bool,
+    },
     EcP256(Vec<u8>),
     EcP384(Vec<u8>),
     Ed25519(Vec<u8>),
@@ -148,7 +179,7 @@ impl VerificationKey {
 
         let material = match label {
             "PUBLIC KEY" => parse_spki_der(&der_bytes)?,
-            "RSA PUBLIC KEY" => parse_pkcs1_rsa_der(&der_bytes)?,
+            "RSA PUBLIC KEY" => parse_pkcs1_rsa_der(&der_bytes, false)?,
             "CERTIFICATE" => parse_x509_cert_spki(&der_bytes)?,
             other => {
                 return Err(OidcError::InvalidKey(format!(
@@ -196,8 +227,12 @@ impl VerificationKey {
             "RSA" => {
                 let n = decode_jwk_component(jwk.n.as_deref(), "n")?;
                 let e = decode_jwk_component(jwk.e.as_deref(), "e")?;
-                validate_rsa_components(&n, &e)?;
-                KeyMaterial::Rsa { n, e }
+                let (n, e) = normalize_rsa_components(&n, &e)?;
+                KeyMaterial::Rsa {
+                    n,
+                    e,
+                    pss_only: false,
+                }
             }
             "EC" => {
                 let crv = jwk
@@ -323,13 +358,11 @@ impl VerificationKey {
         matches!(
             (&self.material, alg),
             (
+                KeyMaterial::Rsa { pss_only: false, .. },
+                SigningAlgorithm::Rs256 | SigningAlgorithm::Rs384 | SigningAlgorithm::Rs512
+            ) | (
                 KeyMaterial::Rsa { .. },
-                SigningAlgorithm::Rs256
-                    | SigningAlgorithm::Rs384
-                    | SigningAlgorithm::Rs512
-                    | SigningAlgorithm::Ps256
-                    | SigningAlgorithm::Ps384
-                    | SigningAlgorithm::Ps512
+                SigningAlgorithm::Ps256 | SigningAlgorithm::Ps384 | SigningAlgorithm::Ps512
             ) | (KeyMaterial::EcP256(_), SigningAlgorithm::Es256)
                 | (KeyMaterial::EcP384(_), SigningAlgorithm::Es384)
                 | (KeyMaterial::Ed25519(_), SigningAlgorithm::EdDsa)
@@ -345,22 +378,22 @@ impl VerificationKey {
         }
 
         match (&self.material, alg) {
-            (KeyMaterial::Rsa { n, e }, SigningAlgorithm::Rs256) => RsaPublicKeyComponents { n, e }
+            (KeyMaterial::Rsa { n, e, .. }, SigningAlgorithm::Rs256) => RsaPublicKeyComponents { n, e }
                 .verify(&RSA_PKCS1_2048_8192_SHA256, message, signature)
                 .map_err(|_| OidcError::InvalidSignature("RS256 signature mismatch".to_owned())),
-            (KeyMaterial::Rsa { n, e }, SigningAlgorithm::Rs384) => RsaPublicKeyComponents { n, e }
+            (KeyMaterial::Rsa { n, e, .. }, SigningAlgorithm::Rs384) => RsaPublicKeyComponents { n, e }
                 .verify(&RSA_PKCS1_2048_8192_SHA384, message, signature)
                 .map_err(|_| OidcError::InvalidSignature("RS384 signature mismatch".to_owned())),
-            (KeyMaterial::Rsa { n, e }, SigningAlgorithm::Rs512) => RsaPublicKeyComponents { n, e }
+            (KeyMaterial::Rsa { n, e, .. }, SigningAlgorithm::Rs512) => RsaPublicKeyComponents { n, e }
                 .verify(&RSA_PKCS1_2048_8192_SHA512, message, signature)
                 .map_err(|_| OidcError::InvalidSignature("RS512 signature mismatch".to_owned())),
-            (KeyMaterial::Rsa { n, e }, SigningAlgorithm::Ps256) => RsaPublicKeyComponents { n, e }
+            (KeyMaterial::Rsa { n, e, .. }, SigningAlgorithm::Ps256) => RsaPublicKeyComponents { n, e }
                 .verify(&RSA_PSS_2048_8192_SHA256, message, signature)
                 .map_err(|_| OidcError::InvalidSignature("PS256 signature mismatch".to_owned())),
-            (KeyMaterial::Rsa { n, e }, SigningAlgorithm::Ps384) => RsaPublicKeyComponents { n, e }
+            (KeyMaterial::Rsa { n, e, .. }, SigningAlgorithm::Ps384) => RsaPublicKeyComponents { n, e }
                 .verify(&RSA_PSS_2048_8192_SHA384, message, signature)
                 .map_err(|_| OidcError::InvalidSignature("PS384 signature mismatch".to_owned())),
-            (KeyMaterial::Rsa { n, e }, SigningAlgorithm::Ps512) => RsaPublicKeyComponents { n, e }
+            (KeyMaterial::Rsa { n, e, .. }, SigningAlgorithm::Ps512) => RsaPublicKeyComponents { n, e }
                 .verify(&RSA_PSS_2048_8192_SHA512, message, signature)
                 .map_err(|_| OidcError::InvalidSignature("PS512 signature mismatch".to_owned())),
             (KeyMaterial::EcP256(point), SigningAlgorithm::Es256) => {
@@ -396,26 +429,46 @@ fn decode_jwk_component(value: Option<&str>, name: &str) -> Result<Vec<u8>> {
         .map_err(|err| OidcError::InvalidKey(format!("invalid base64url in JWK `{name}`: {err}")))
 }
 
-fn validate_rsa_components(n: &[u8], e: &[u8]) -> Result<()> {
-    if n.len() < 256 || n.len() > 1024 {
-        return Err(OidcError::InvalidKey(
-            "RSA modulus must be between 2048 and 8192 bits".to_owned(),
-        ));
+/// Minimum accepted RSA modulus size in bits (NIST SP 800-131A; `ring`'s `*_2048_8192` limits).
+const MIN_RSA_MODULUS_BITS: usize = 2048;
+/// Maximum accepted RSA modulus size in bits (bounds verification cost).
+const MAX_RSA_MODULUS_BITS: usize = 8192;
+
+fn strip_leading_zeros(bytes: &[u8]) -> &[u8] {
+    let first_nonzero = bytes.iter().position(|&b| b != 0).unwrap_or(bytes.len());
+    &bytes[first_nonzero..]
+}
+
+/// Strips leading zero octets and checks the RSA modulus bit length and public exponent.
+///
+/// The bit length is measured on the minimal big-endian encoding, so a 2040-bit modulus padded
+/// with a leading zero octet to 256 bytes is still rejected.
+fn normalize_rsa_components(n: &[u8], e: &[u8]) -> Result<(Vec<u8>, Vec<u8>)> {
+    let n = strip_leading_zeros(n);
+    let e = strip_leading_zeros(e);
+    let bits = match n.first() {
+        Some(&top) => (n.len() - 1) * 8 + (8 - top.leading_zeros() as usize),
+        None => 0,
+    };
+    if !(MIN_RSA_MODULUS_BITS..=MAX_RSA_MODULUS_BITS).contains(&bits) {
+        return Err(OidcError::InvalidKey(format!(
+            "RSA modulus is {bits} bits; it must be between {MIN_RSA_MODULUS_BITS} and {MAX_RSA_MODULUS_BITS} bits"
+        )));
     }
-    if e.is_empty() || e.len() > 8 {
+    let (Some(&last), true) = (e.last(), e.len() <= 4) else {
         return Err(OidcError::InvalidKey(
             "RSA public exponent is empty or out of bounds".to_owned(),
         ));
-    }
-    if e[e.len() - 1] & 1 == 0 {
+    };
+    if last & 1 == 0 || e == [1] {
         return Err(OidcError::InvalidKey(
-            "RSA public exponent must be odd".to_owned(),
+            "RSA public exponent must be odd and at least 3".to_owned(),
         ));
     }
-    Ok(())
+    Ok((n.to_vec(), e.to_vec()))
 }
 
-fn parse_pkcs1_rsa_der(der_bytes: &[u8]) -> Result<KeyMaterial> {
+fn parse_pkcs1_rsa_der(der_bytes: &[u8], pss_only: bool) -> Result<KeyMaterial> {
     let mut reader = SliceReader::new(der_bytes)
         .map_err(|err| OidcError::InvalidKey(format!("invalid RSA DER: {err}")))?;
     let (n, e) = reader
@@ -428,8 +481,8 @@ fn parse_pkcs1_rsa_der(der_bytes: &[u8]) -> Result<KeyMaterial> {
     reader
         .finish()
         .map_err(|err| OidcError::InvalidKey(format!("trailing bytes in RSA key DER: {err}")))?;
-    validate_rsa_components(&n, &e)?;
-    Ok(KeyMaterial::Rsa { n, e })
+    let (n, e) = normalize_rsa_components(&n, &e)?;
+    Ok(KeyMaterial::Rsa { n, e, pss_only })
 }
 
 fn parse_spki_der(der_bytes: &[u8]) -> Result<KeyMaterial> {
@@ -441,8 +494,11 @@ fn parse_spki_der(der_bytes: &[u8]) -> Result<KeyMaterial> {
         .ok_or_else(|| OidcError::InvalidKey("SPKI subjectPublicKey is not byte-aligned".to_owned()))?;
 
     let alg_oid = spki.algorithm.oid;
-    if alg_oid == OID_RSA_ENCRYPTION || alg_oid == OID_RSASSA_PSS {
-        return parse_pkcs1_rsa_der(key_bytes);
+    if alg_oid == OID_RSA_ENCRYPTION {
+        return parse_pkcs1_rsa_der(key_bytes, false);
+    }
+    if alg_oid == OID_RSASSA_PSS {
+        return parse_pkcs1_rsa_der(key_bytes, true);
     }
 
     if alg_oid == OID_EC_PUBLIC_KEY {
@@ -450,8 +506,10 @@ fn parse_spki_der(der_bytes: &[u8]) -> Result<KeyMaterial> {
             .algorithm
             .parameters
             .ok_or_else(|| OidcError::InvalidKey("EC SPKI is missing curve parameter OID".to_owned()))?;
-        let curve_oid = ObjectIdentifier::from_der(param_any.value())
-            .or_else(|_| param_any.decode_as::<ObjectIdentifier>())
+        // RFC 5480 §2.1.1: only `namedCurve` (an OBJECT IDENTIFIER) is accepted; the TLV tag must
+        // be OBJECT IDENTIFIER, so other encodings that merely contain an OID's bytes are refused.
+        let curve_oid = param_any
+            .decode_as::<ObjectIdentifier>()
             .map_err(|err| OidcError::InvalidKey(format!("invalid EC curve OID: {err}")))?;
 
         if curve_oid == OID_SECP256R1 {
@@ -545,29 +603,59 @@ struct CachedJwks {
     fetched_at: Instant,
 }
 
+#[derive(Debug, Default)]
+struct CacheState {
+    entry: Option<CachedJwks>,
+    last_attempt: Option<Instant>,
+}
+
 /// Async TTL-bounded JWKS cache with rate-limited single refresh on unknown `kid`.
+///
+/// Fetches are serialised through a refresh lock so concurrent callers that all miss the cache
+/// (cold start, expired TTL, or the same unknown `kid`) cause one request to `jwks_uri`, not one
+/// each. The unknown-`kid` cooldown counts every fetch attempt, failed ones included, so a flood
+/// of tokens with random `kid` values cannot turn into a flood of JWKS requests.
 #[derive(Debug)]
 pub struct JwksCache {
     ttl: Duration,
     refresh_cooldown: Duration,
-    state: RwLock<Option<CachedJwks>>,
+    state: RwLock<CacheState>,
+    refresh: Mutex<()>,
 }
 
 impl JwksCache {
     /// Creates a new JWKS cache with the given `ttl` and unknown-`kid` `refresh_cooldown`.
+    ///
+    /// ```
+    /// use std::time::Duration;
+    /// use laravel_rust_oidc_core::JwksCache;
+    ///
+    /// let cache = JwksCache::new(Duration::from_secs(3600), Duration::from_secs(30));
+    /// # tokio_test_block_on(async {
+    /// assert!(cache.get_fresh().await.is_none());
+    /// assert!(cache.can_force_refresh().await);
+    /// cache.store(Vec::new()).await;
+    /// assert!(cache.get_fresh().await.is_some());
+    /// assert!(!cache.can_force_refresh().await);
+    /// # });
+    /// # fn tokio_test_block_on<F: std::future::Future>(f: F) -> F::Output {
+    /// #     tokio::runtime::Builder::new_current_thread().build().map(|rt| rt.block_on(f)).unwrap()
+    /// # }
+    /// ```
     #[must_use]
     pub fn new(ttl: Duration, refresh_cooldown: Duration) -> Self {
         Self {
             ttl,
             refresh_cooldown,
-            state: RwLock::new(None),
+            state: RwLock::new(CacheState::default()),
+            refresh: Mutex::new(()),
         }
     }
 
     /// Returns cached keys if they exist and are still within `ttl`.
     pub async fn get_fresh(&self) -> Option<Vec<VerificationKey>> {
         let guard = self.state.read().await;
-        guard.as_ref().and_then(|entry| {
+        guard.entry.as_ref().and_then(|entry| {
             if entry.fetched_at.elapsed() < self.ttl {
                 Some(entry.keys.clone())
             } else {
@@ -576,21 +664,154 @@ impl JwksCache {
         })
     }
 
-    /// Returns `true` if a forced refresh is permitted (either empty or cooldown elapsed).
+    /// Returns `true` if a forced refresh is permitted: no fetch has been attempted yet, or the
+    /// last attempt (successful or not) is older than the refresh cooldown.
     pub async fn can_force_refresh(&self) -> bool {
         let guard = self.state.read().await;
-        match guard.as_ref() {
-            None => true,
-            Some(entry) => entry.fetched_at.elapsed() >= self.refresh_cooldown,
-        }
+        let last = match (guard.entry.as_ref(), guard.last_attempt) {
+            (Some(entry), Some(attempt)) => Some(entry.fetched_at.max(attempt)),
+            (Some(entry), None) => Some(entry.fetched_at),
+            (None, attempt) => attempt,
+        };
+        last.is_none_or(|at| at.elapsed() >= self.refresh_cooldown)
     }
 
     /// Stores freshly fetched verification keys and updates the timestamp.
     pub async fn store(&self, keys: Vec<VerificationKey>) {
         let mut guard = self.state.write().await;
-        *guard = Some(CachedJwks {
+        let now = Instant::now();
+        guard.entry = Some(CachedJwks {
             keys,
-            fetched_at: Instant::now(),
+            fetched_at: now,
         });
+        guard.last_attempt = Some(now);
+    }
+
+    /// Records that a fetch attempt just finished without storing keys (a failure). Counted by
+    /// the cooldown like a successful [`Self::store`].
+    pub(crate) async fn record_attempt(&self) {
+        self.state.write().await.last_attempt = Some(Instant::now());
+    }
+
+    /// Returns when the most recent fetch attempt (successful or failed) finished.
+    pub(crate) async fn last_attempt(&self) -> Option<Instant> {
+        self.state.read().await.last_attempt
+    }
+
+    /// Serialises JWKS fetches; hold the guard across check-then-fetch.
+    pub(crate) async fn lock_refresh(&self) -> MutexGuard<'_, ()> {
+        self.refresh.lock().await
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{KeyMaterial, VerificationKey, normalize_rsa_components, parse_spki_der};
+    use crate::SigningAlgorithm;
+
+    #[test]
+    fn rsa_modulus_bit_length_ignores_leading_zero_padding() {
+        // 2040-bit modulus padded with a zero octet to 256 bytes must be rejected.
+        let mut short = vec![0u8; 256];
+        short[1] = 0xff;
+        assert!(normalize_rsa_components(&short, &[1, 0, 1]).is_err());
+
+        // 2048-bit modulus with an extra leading zero (non-minimal encoding) is accepted and
+        // normalised to its minimal form.
+        let mut padded = vec![0u8; 257];
+        padded[1] = 0x80;
+        padded[256] = 1;
+        let normalised = normalize_rsa_components(&padded, &[0, 1, 0, 1]);
+        let (n, e) = normalised.unwrap_or_default();
+        assert_eq!(n.len(), 256);
+        assert_eq!(e, vec![1, 0, 1]);
+
+        // 8193-bit modulus is rejected.
+        let mut huge = vec![0u8; 1025];
+        huge[0] = 1;
+        assert!(normalize_rsa_components(&huge, &[3]).is_err());
+    }
+
+    #[tokio::test]
+    async fn failed_fetch_attempts_count_towards_the_refresh_cooldown() {
+        let cache = super::JwksCache::new(
+            std::time::Duration::from_secs(3600),
+            std::time::Duration::from_secs(300),
+        );
+        assert!(cache.can_force_refresh().await);
+        assert!(cache.last_attempt().await.is_none());
+        cache.record_attempt().await;
+        assert!(cache.get_fresh().await.is_none());
+        assert!(
+            !cache.can_force_refresh().await,
+            "a failed attempt must start the cooldown"
+        );
+
+        let zero = super::JwksCache::new(std::time::Duration::ZERO, std::time::Duration::ZERO);
+        zero.store(Vec::new()).await;
+        assert!(
+            zero.get_fresh().await.is_none(),
+            "zero TTL never serves cached keys"
+        );
+        assert!(zero.can_force_refresh().await);
+    }
+
+    #[test]
+    fn rsa_exponent_bounds() {
+        let mut n = vec![0u8; 256];
+        n[0] = 0x80;
+        assert!(normalize_rsa_components(&n, &[]).is_err());
+        assert!(normalize_rsa_components(&n, &[0]).is_err());
+        assert!(normalize_rsa_components(&n, &[1]).is_err());
+        assert!(normalize_rsa_components(&n, &[2]).is_err());
+        assert!(normalize_rsa_components(&n, &[1, 0, 0, 0, 1]).is_err());
+        assert!(normalize_rsa_components(&n, &[3]).is_ok());
+    }
+
+    #[test]
+    fn rsassa_pss_spki_keys_only_verify_pss() {
+        let key = VerificationKey {
+            kid: None,
+            alg: None,
+            material: KeyMaterial::Rsa {
+                n: vec![0x80; 256],
+                e: vec![1, 0, 1],
+                pss_only: true,
+            },
+        };
+        for alg in [
+            SigningAlgorithm::Rs256,
+            SigningAlgorithm::Rs384,
+            SigningAlgorithm::Rs512,
+        ] {
+            assert!(!key.is_compatible_with(alg));
+        }
+        for alg in [
+            SigningAlgorithm::Ps256,
+            SigningAlgorithm::Ps384,
+            SigningAlgorithm::Ps512,
+        ] {
+            assert!(key.is_compatible_with(alg));
+        }
+    }
+
+    #[test]
+    fn ec_spki_curve_parameter_must_be_an_oid_tlv() {
+        // SubjectPublicKeyInfo with algorithm id-ecPublicKey and an OCTET STRING parameter that
+        // wraps the DER encoding of the P-256 OID. Only a real OBJECT IDENTIFIER is accepted.
+        let mut point = vec![0x04];
+        point.extend_from_slice(&[0x11; 64]);
+        let wrapped_oid = [0x06, 0x08, 0x2a, 0x86, 0x48, 0xce, 0x3d, 0x03, 0x01, 0x07];
+        let mut alg_id = vec![0x06, 0x07, 0x2a, 0x86, 0x48, 0xce, 0x3d, 0x02, 0x01, 0x04, 0x0a];
+        alg_id.extend_from_slice(&wrapped_oid);
+        let mut alg_seq = vec![0x30, u8::try_from(alg_id.len()).unwrap_or(0)];
+        alg_seq.extend_from_slice(&alg_id);
+        let mut bit_string = vec![0x03, 0x42, 0x00];
+        bit_string.extend_from_slice(&point);
+        let mut body = alg_seq;
+        body.extend_from_slice(&bit_string);
+        let mut spki = vec![0x30, u8::try_from(body.len()).unwrap_or(0)];
+        spki.extend_from_slice(&body);
+        assert!(parse_spki_der(&spki).is_err());
     }
 }

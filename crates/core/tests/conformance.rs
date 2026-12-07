@@ -171,6 +171,51 @@ async fn conformance_urls_group() {
                     Err(e) => panic!("case `{id}` failed: {e}"),
                 };
 
+                // PHP's `http_build_query` output, byte for byte: protocol parameters in PHP's order
+                // with identical percent-encoding. Extra parameters follow them; their relative
+                // order comes from a JSON object in the case file, which serde_json does not keep,
+                // so the tail is compared as a sorted list of encoded `key=value` segments.
+                let expected_url = expected["url"].as_str().unwrap_or_default();
+                let (expected_prefix, expected_query) =
+                    expected_url.split_once('?').unwrap_or((expected_url, ""));
+                let actual_query_raw = req.url.query().unwrap_or_default();
+                assert!(
+                    req.url.as_str().starts_with(&format!("{expected_prefix}?")),
+                    "case `{id}` URL prefix mismatch"
+                );
+                let extra_keys: Vec<&str> = extra.iter().map(|(k, _)| k.as_str()).collect();
+                let split = |q: &str| -> (Vec<String>, Vec<String>) {
+                    let (mut head, mut tail) = (Vec::new(), Vec::new());
+                    for segment in q.split('&') {
+                        let key = segment.split('=').next().unwrap_or_default();
+                        if extra_keys.contains(&key) {
+                            tail.push(segment.to_owned());
+                        } else {
+                            head.push(segment.to_owned());
+                        }
+                    }
+                    tail.sort();
+                    (head, tail)
+                };
+                let (expected_head, expected_tail) = split(expected_query);
+                let (actual_head, actual_tail) = split(actual_query_raw);
+                assert_eq!(
+                    actual_head, expected_head,
+                    "case `{id}` protocol parameters mismatch"
+                );
+                assert_eq!(
+                    actual_tail, expected_tail,
+                    "case `{id}` extra parameters mismatch"
+                );
+                let protocol_len = actual_head.len();
+                assert!(
+                    actual_query_raw
+                        .split('&')
+                        .take(protocol_len)
+                        .all(|seg| !extra_keys.contains(&seg.split('=').next().unwrap_or_default())),
+                    "case `{id}` extra parameters must follow the protocol parameters"
+                );
+
                 let expected_base = expected["base"].as_str().unwrap_or_default();
                 let actual_base = format!(
                     "{}://{}{}",
@@ -345,11 +390,33 @@ async fn conformance_jwt_group() {
                 "case `{id}` nonce mismatch"
             );
         } else {
-            assert!(
-                result.is_err(),
-                "case `{id}` expected Err matching PHP exception `{}`, got Ok",
-                expected["exception"]
+            assert_eq!(
+                expected["exception"].as_str(),
+                Some("SocialiteProviders\\OIDC\\JwtVerificationException"),
+                "case `{id}` PHP exception"
             );
+            // PHP folds every failure into JwtVerificationException; Rust reports the precise cause.
+            let precise = match id.as_str() {
+                "jwt-tampered-signature-rs256" => {
+                    matches!(result, Err(OidcError::InvalidSignature(_)))
+                }
+                "jwt-expired-rs256" => matches!(result, Err(OidcError::TokenExpired)),
+                "jwt-wrong-nonce-rs256" | "jwt-missing-nonce-rs256" => {
+                    matches!(result, Err(OidcError::InvalidNonce))
+                }
+                // The `alg: none` fixture has an empty signature segment, which is refused as
+                // malformed before the header is read.
+                "jwt-alg-none-rejected" => matches!(
+                    result,
+                    Err(OidcError::DisallowedAlgorithm(_) | OidcError::InvalidToken(_))
+                ),
+                "jwt-hs256-key-confusion-rejected" => {
+                    matches!(result, Err(OidcError::DisallowedAlgorithm(_)))
+                }
+                "jwt-unknown-kid-jwks" => matches!(result, Err(OidcError::UnknownKeyId(_))),
+                other => panic!("unmapped failing JWT case `{other}`"),
+            };
+            assert!(precise, "case `{id}` returned the wrong error: {result:?}");
         }
     }
 }

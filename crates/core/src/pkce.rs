@@ -147,9 +147,53 @@ pub fn generate_authorization_state(uses_nonce: bool, uses_pkce: bool) -> Result
     })
 }
 
+/// Authorization request parameters that `extra_parameters` may not set: they carry the client
+/// identity, the CSRF `state`, the replay `nonce`, and the PKCE challenge.
+pub const RESERVED_AUTHORIZATION_PARAMETERS: [&str; 8] = [
+    "client_id",
+    "redirect_uri",
+    "scope",
+    "response_type",
+    "state",
+    "nonce",
+    "code_challenge",
+    "code_challenge_method",
+];
+
 /// Builds an OIDC authorization URL from an endpoint URL, parameters, and pre-built [`AuthorizationState`].
 ///
+/// `extra_parameters` (for example `prompt` or `login_hint`) are appended after the protocol
+/// parameters. A key from [`RESERVED_AUTHORIZATION_PARAMETERS`] is rejected with
+/// [`OidcError::Configuration`]: appending a second `state`, `nonce`, `code_challenge_method` or
+/// `redirect_uri` would let a provider that reads the last value bypass CSRF, replay or PKCE
+/// protection. Set scopes through the client configuration instead.
+///
 /// PHP equivalent: `Provider::buildAuthUrlFromBase()` and `Provider::getCodeFields()`.
+///
+/// ```
+/// use laravel_rust_oidc_core::pkce::{AuthorizationState, build_authorization_url};
+/// use url::Url;
+///
+/// let endpoint = Url::parse("https://idp.example.com/authorize").unwrap();
+/// let state = AuthorizationState {
+///     state: "s".to_owned(),
+///     nonce: None,
+///     code_verifier: None,
+///     code_challenge: None,
+///     code_challenge_method: None,
+/// };
+/// let scopes = vec!["openid".to_owned()];
+/// let ok = build_authorization_url(
+///     &endpoint, "app", "https://app.example.com/cb", &scopes, &state,
+///     &[("prompt".to_owned(), "login".to_owned())],
+/// );
+/// assert!(ok.is_ok());
+/// let downgrade = build_authorization_url(
+///     &endpoint, "app", "https://app.example.com/cb", &scopes, &state,
+///     &[("code_challenge_method".to_owned(), "plain".to_owned())],
+/// );
+/// assert!(downgrade.is_err());
+/// ```
 pub fn build_authorization_url(
     authorization_endpoint: &Url,
     client_id: &str,
@@ -158,6 +202,14 @@ pub fn build_authorization_url(
     state: &AuthorizationState,
     extra_parameters: &[(String, String)],
 ) -> Result<Url> {
+    for (key, _) in extra_parameters {
+        if RESERVED_AUTHORIZATION_PARAMETERS.contains(&key.as_str()) {
+            return Err(OidcError::Configuration(format!(
+                "extra authorization parameter `{key}` is reserved and cannot be overridden"
+            )));
+        }
+    }
+
     let mut url = authorization_endpoint.clone();
     {
         let mut pairs = url.query_pairs_mut();

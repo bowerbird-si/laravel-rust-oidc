@@ -5,7 +5,7 @@ use std::fmt;
 use std::time::{Duration, Instant};
 
 use serde_json::{Map, Value};
-use tokio::sync::RwLock;
+use tokio::sync::{Mutex, RwLock};
 use url::Url;
 use zeroize::Zeroize;
 
@@ -28,6 +28,9 @@ use crate::user::{OidcTokens, OidcUser};
 
 /// Default discovery document cache TTL (15 minutes, matching BookStack).
 pub const DEFAULT_DISCOVERY_CACHE_TTL: Duration = Duration::from_secs(900);
+
+/// Largest accepted `clock_skew` (10 minutes). Larger values would let expired tokens through.
+pub const MAX_CLOCK_SKEW: Duration = Duration::from_secs(600);
 
 /// Default OIDC scopes requested during authorization (`openid email profile`).
 #[must_use]
@@ -74,7 +77,8 @@ pub struct OidcClientConfig {
     pub uses_nonce: bool,
     /// Whether to send PKCE `S256` challenge/verifier (default: `true`).
     pub uses_pkce: bool,
-    /// Whether to require a non-empty `email` claim on [`OidcClient::exchange_code`] (default: `false`).
+    /// Whether to require a non-empty `email` claim on [`OidcClient::exchange_code`] (default: `true`,
+    /// matching `kovah/laravel-socialite-oidc`'s `EmptyEmailException`).
     pub require_email: bool,
     /// Fetch UserInfo automatically when the ID token lacks an `email` claim (default: `true`,
     /// matching `kovah/laravel-socialite-oidc`).
@@ -159,7 +163,7 @@ impl OidcClientConfig {
             discover: true,
             uses_nonce: true,
             uses_pkce: true,
-            require_email: false,
+            require_email: true,
             fetch_userinfo_when_email_missing: true,
             always_fetch_userinfo: false,
             require_single_audience: false,
@@ -199,9 +203,22 @@ impl OidcClientConfig {
             ));
         }
 
-        if self.scopes.is_empty() {
+        if !self.scopes.iter().any(|scope| scope == "openid") {
             return Err(OidcError::Configuration(
-                "scopes must contain at least `openid`".to_owned(),
+                "scopes must contain `openid`".to_owned(),
+            ));
+        }
+
+        if self.clock_skew > MAX_CLOCK_SKEW {
+            return Err(OidcError::Configuration(format!(
+                "clock_skew must not exceed {} seconds",
+                MAX_CLOCK_SKEW.as_secs()
+            )));
+        }
+
+        if self.max_token_bytes == 0 {
+            return Err(OidcError::Configuration(
+                "max_token_bytes must be greater than zero".to_owned(),
             ));
         }
 
@@ -266,6 +283,7 @@ pub struct OidcClient<T = ReqwestTransport> {
     config: OidcClientConfig,
     transport: T,
     discovery_cache: RwLock<Option<CachedDiscovery>>,
+    discovery_refresh: Mutex<()>,
     jwks_cache: JwksCache,
 }
 
@@ -295,6 +313,7 @@ impl<T: HttpTransport> OidcClient<T> {
             config,
             transport,
             discovery_cache: RwLock::new(None),
+            discovery_refresh: Mutex::new(()),
             jwks_cache,
         })
     }
@@ -312,13 +331,14 @@ impl<T: HttpTransport> OidcClient<T> {
     ///
     /// PHP equivalent: `Provider::getOpenIdConfig()`.
     pub async fn discover(&self) -> Result<OidcDiscovery> {
-        {
-            let guard = self.discovery_cache.read().await;
-            if let Some(ref cached) = *guard
-                && cached.fetched_at.elapsed() < self.config.discovery_cache_ttl
-            {
-                return Ok(cached.document.clone());
-            }
+        if let Some(document) = self.cached_discovery().await {
+            return Ok(document);
+        }
+
+        // Single-flight: concurrent callers wait for one fetch instead of each hitting the provider.
+        let _refresh = self.discovery_refresh.lock().await;
+        if let Some(document) = self.cached_discovery().await {
+            return Ok(document);
         }
 
         let url = discovery_url(&self.config.issuer, self.config.allow_insecure_http_for_testing)?;
@@ -355,6 +375,14 @@ impl<T: HttpTransport> OidcClient<T> {
         });
 
         Ok(document)
+    }
+
+    async fn cached_discovery(&self) -> Option<OidcDiscovery> {
+        let guard = self.discovery_cache.read().await;
+        guard
+            .as_ref()
+            .filter(|cached| cached.fetched_at.elapsed() < self.config.discovery_cache_ttl)
+            .map(|cached| cached.document.clone())
     }
 
     async fn resolve_endpoints(&self) -> Result<ResolvedEndpoints> {
@@ -458,7 +486,19 @@ impl<T: HttpTransport> OidcClient<T> {
         Ok(AuthorizationRequest { url, state })
     }
 
+    /// Fetches the JWKS and records when the attempt finished (success or failure), so callers
+    /// that waited on the refresh lock can tell a fetch completed meanwhile. Callers must hold
+    /// [`JwksCache::lock_refresh`].
     async fn fetch_jwks(&self, jwks_uri: &Url) -> Result<Vec<VerificationKey>> {
+        let result = self.fetch_jwks_uncached(jwks_uri).await;
+        match result {
+            Ok(ref keys) => self.jwks_cache.store(keys.clone()).await,
+            Err(_) => self.jwks_cache.record_attempt().await,
+        }
+        result
+    }
+
+    async fn fetch_jwks_uncached(&self, jwks_uri: &Url) -> Result<Vec<VerificationKey>> {
         let request = HttpRequest {
             method: HttpMethod::Get,
             url: jwks_uri.clone(),
@@ -485,7 +525,6 @@ impl<T: HttpTransport> OidcClient<T> {
                 "JWKS contained no eligible asymmetric signature verification keys".to_owned(),
             ));
         }
-        self.jwks_cache.store(keys.clone()).await;
         Ok(keys)
     }
 
@@ -501,7 +540,63 @@ impl<T: HttpTransport> OidcClient<T> {
         let uri = jwks_uri.ok_or_else(|| {
             OidcError::JwksFailed("no static public keys configured and no `jwks_uri` available".to_owned())
         })?;
+
+        // Single-flight: wait for any in-flight fetch, then re-check the cache.
+        let waited_from = Instant::now();
+        let _refresh = self.jwks_cache.lock_refresh().await;
+        if let Some(cached) = self.jwks_cache.get_fresh().await {
+            return Ok(cached);
+        }
+        if self
+            .jwks_cache
+            .last_attempt()
+            .await
+            .is_some_and(|attempt| attempt >= waited_from)
+        {
+            // A fetch finished while this caller waited and left no fresh keys: it failed. Fail
+            // closed instead of stacking another request behind it.
+            return Err(OidcError::JwksFailed("a concurrent JWKS fetch failed".to_owned()));
+        }
         self.fetch_jwks(uri).await
+    }
+
+    /// Handles an unknown `kid`: refreshes the JWKS at most once per cooldown (shared by all
+    /// concurrent callers) and verifies again.
+    async fn refresh_for_unknown_kid(
+        &self,
+        id_token: &str,
+        jwks_uri: Option<&Url>,
+        options: &ValidationOptions,
+        kid: String,
+    ) -> Result<VerifiedIdToken> {
+        let Some(uri) = jwks_uri else {
+            return Err(OidcError::UnknownKeyId(kid));
+        };
+
+        let waited_from = Instant::now();
+        let _refresh = self.jwks_cache.lock_refresh().await;
+
+        // Another caller finished a refresh while this one waited: use its keys (or its failure)
+        // instead of fetching again.
+        if self
+            .jwks_cache
+            .last_attempt()
+            .await
+            .is_some_and(|attempt| attempt >= waited_from)
+        {
+            let keys = self
+                .jwks_cache
+                .get_fresh()
+                .await
+                .ok_or_else(|| OidcError::JwksFailed("a concurrent JWKS refresh failed".to_owned()))?;
+            return verify_id_token_with_keys(id_token, &keys, options);
+        }
+
+        if !self.jwks_cache.can_force_refresh().await {
+            return Err(OidcError::UnknownKeyId(kid));
+        }
+        let refreshed = self.fetch_jwks(uri).await?;
+        verify_id_token_with_keys(id_token, &refreshed, options)
     }
 
     fn validation_options(
@@ -552,19 +647,11 @@ impl<T: HttpTransport> OidcClient<T> {
         let keys = self.verification_keys(jwks_uri.as_ref()).await?;
 
         match verify_id_token_with_keys(id_token, &keys, &options) {
-            Ok(verified) => Ok(verified),
-            Err(OidcError::UnknownKeyId(_))
-                if self.config.static_keys.is_empty() && self.jwks_cache.can_force_refresh().await =>
-            {
-                let Some(uri) = jwks_uri.as_ref() else {
-                    return Err(OidcError::JwksFailed(
-                        "cannot refresh unknown kid without `jwks_uri`".to_owned(),
-                    ));
-                };
-                let refreshed = self.fetch_jwks(uri).await?;
-                verify_id_token_with_keys(id_token, &refreshed, &options)
+            Err(OidcError::UnknownKeyId(kid)) if self.config.static_keys.is_empty() => {
+                self.refresh_for_unknown_kid(id_token, jwks_uri.as_ref(), &options, kid)
+                    .await
             }
-            Err(err) => Err(err),
+            other => other,
         }
     }
 
@@ -583,6 +670,26 @@ impl<T: HttpTransport> OidcClient<T> {
         // 1. Verify anti-CSRF state in constant time BEFORE any network request.
         verify_state(&saved_state.state, returned_state)?;
 
+        // Fail closed when the saved session state lacks the nonce or PKCE verifier this client is
+        // configured to use: a stripped session must not silently disable those checks. PHP throws
+        // `InvalidNonceException` for a missing session nonce as well.
+        let expected_nonce = if self.config.uses_nonce {
+            match saved_state.nonce.as_deref() {
+                Some(nonce) if !nonce.is_empty() => Some(nonce),
+                _ => return Err(OidcError::InvalidNonce),
+            }
+        } else {
+            None
+        };
+        let code_verifier = if self.config.uses_pkce {
+            match saved_state.code_verifier.as_deref() {
+                Some(verifier) if !verifier.is_empty() => Some(verifier),
+                _ => return Err(OidcError::InvalidState),
+            }
+        } else {
+            None
+        };
+
         // 2. Resolve endpoints (discovery or manual).
         let endpoints = self.resolve_endpoints().await?;
 
@@ -595,7 +702,7 @@ impl<T: HttpTransport> OidcClient<T> {
                 client_secret: &self.config.client_secret,
                 redirect_uri: &self.config.redirect_uri,
                 code,
-                code_verifier: saved_state.code_verifier.as_deref(),
+                code_verifier,
                 auth_method: self.config.token_auth_method,
             },
         )
@@ -605,12 +712,6 @@ impl<T: HttpTransport> OidcClient<T> {
         let id_token_raw = token_response.id_token.as_deref().ok_or_else(|| {
             OidcError::InvalidToken("token response did not include an `id_token`".to_owned())
         })?;
-        let expected_nonce = if self.config.uses_nonce {
-            saved_state.nonce.as_deref()
-        } else {
-            None
-        };
-
         let verified = self
             .verify_id_token(id_token_raw, expected_nonce, Some(&token_response.access_token))
             .await?;

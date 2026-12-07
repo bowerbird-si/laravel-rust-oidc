@@ -38,8 +38,9 @@ pub struct TokenResponse {
     /// Token type (typically `"Bearer"`).
     #[serde(default)]
     pub token_type: Option<String>,
-    /// Lifetime in seconds.
-    #[serde(default)]
+    /// Lifetime in seconds. Accepts a JSON number or a numeric string (some providers send
+    /// `"3599"`); any other value is treated as absent.
+    #[serde(default, deserialize_with = "lenient_u64")]
     pub expires_in: Option<u64>,
     /// Space-delimited granted scope string, if returned.
     #[serde(default)]
@@ -60,6 +61,28 @@ impl fmt::Debug for TokenResponse {
             .field("scope", &self.scope)
             .finish()
     }
+}
+
+fn lenient_u64<'de, D: serde::Deserializer<'de>>(
+    deserializer: D,
+) -> std::result::Result<Option<u64>, D::Error> {
+    let value = serde_json::Value::deserialize(deserializer)?;
+    Ok(match value {
+        serde_json::Value::Number(n) => n.as_u64(),
+        serde_json::Value::String(s) => s.trim().parse::<u64>().ok(),
+        _ => None,
+    })
+}
+
+/// Longest provider-supplied error text copied into [`OidcError::InvalidCode`].
+const MAX_PROVIDER_ERROR_CHARS: usize = 256;
+
+/// Keeps provider error text short and free of control characters before it reaches logs.
+fn sanitize_provider_text(text: &str) -> String {
+    text.chars()
+        .filter(|c| !c.is_control())
+        .take(MAX_PROVIDER_ERROR_CHARS)
+        .collect()
 }
 
 #[derive(Debug, Deserialize)]
@@ -138,8 +161,12 @@ pub(crate) async fn exchange_authorization_code<T: HttpTransport>(
         let detail = serde_json::from_slice::<OAuthErrorBody>(&response.body)
             .ok()
             .and_then(|err| match (err.error, err.error_description) {
-                (Some(e), Some(d)) => Some(format!("{e}: {d}")),
-                (Some(e), None) => Some(e),
+                (Some(e), Some(d)) => Some(format!(
+                    "{}: {}",
+                    sanitize_provider_text(&e),
+                    sanitize_provider_text(&d)
+                )),
+                (Some(e), None) => Some(sanitize_provider_text(&e)),
                 _ => None,
             })
             .unwrap_or_else(|| format!("HTTP status {}", response.status));
@@ -156,4 +183,52 @@ pub(crate) async fn exchange_authorization_code<T: HttpTransport>(
     }
 
     Ok(token_response)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{TokenResponse, sanitize_provider_text};
+
+    #[test]
+    fn expires_in_accepts_numbers_and_numeric_strings() {
+        let parse = |json: &str| serde_json::from_str::<TokenResponse>(json).map(|t| t.expires_in);
+        assert_eq!(
+            parse(r#"{"access_token":"a","expires_in":3600}"#).ok(),
+            Some(Some(3600))
+        );
+        assert_eq!(
+            parse(r#"{"access_token":"a","expires_in":"3599"}"#).ok(),
+            Some(Some(3599))
+        );
+        assert_eq!(
+            parse(r#"{"access_token":"a","expires_in":"soon"}"#).ok(),
+            Some(None)
+        );
+        assert_eq!(parse(r#"{"access_token":"a","expires_in":-5}"#).ok(), Some(None));
+        assert_eq!(
+            parse(r#"{"access_token":"a","expires_in":null}"#).ok(),
+            Some(None)
+        );
+        assert_eq!(parse(r#"{"access_token":"a"}"#).ok(), Some(None));
+    }
+
+    #[test]
+    fn token_response_debug_redacts_tokens() {
+        let parsed: Result<TokenResponse, _> = serde_json::from_str(
+            r#"{"access_token":"acc-secret","id_token":"id-secret","refresh_token":"ref-secret"}"#,
+        );
+        let debug = parsed.map(|t| format!("{t:?}")).unwrap_or_default();
+        assert!(debug.contains("[REDACTED]"));
+        assert!(
+            !debug.contains("acc-secret") && !debug.contains("id-secret") && !debug.contains("ref-secret")
+        );
+    }
+
+    #[test]
+    fn provider_error_text_is_bounded_and_stripped_of_control_characters() {
+        let noisy = format!("bad\r\nInjected: header\u{1b}[31m{}", "x".repeat(10_000));
+        let clean = sanitize_provider_text(&noisy);
+        assert!(clean.chars().count() <= 256);
+        assert!(!clean.contains('\n') && !clean.contains('\r') && !clean.contains('\u{1b}'));
+    }
 }

@@ -1,5 +1,6 @@
 //! Outbound HTTP transport abstraction, URL safety checks, and pure-Rust `reqwest`/`rustls` client.
 
+use std::fmt;
 use std::future::Future;
 use std::pin::Pin;
 use std::sync::Arc;
@@ -7,6 +8,7 @@ use std::time::Duration;
 
 use rustls::{ClientConfig, RootCertStore};
 use url::Url;
+use zeroize::Zeroize;
 
 use crate::error::{OidcError, Result};
 
@@ -25,8 +27,43 @@ pub enum HttpMethod {
     Post,
 }
 
+/// Header names whose values are credentials and are redacted in [`fmt::Debug`] output.
+const SENSITIVE_HEADERS: [&str; 4] = ["authorization", "proxy-authorization", "cookie", "set-cookie"];
+
+fn redacted_headers(headers: &[(String, String)]) -> Vec<(&str, &str)> {
+    headers
+        .iter()
+        .map(|(name, value)| {
+            let shown = if SENSITIVE_HEADERS.iter().any(|h| name.eq_ignore_ascii_case(h)) {
+                "[REDACTED]"
+            } else {
+                value.as_str()
+            };
+            (name.as_str(), shown)
+        })
+        .collect()
+}
+
 /// Outbound HTTP request sent by [`crate::OidcClient`].
-#[derive(Debug, Clone)]
+///
+/// Token requests carry the client secret, authorization code and PKCE verifier in `headers` and
+/// `body`, and UserInfo requests carry the access token. [`fmt::Debug`] therefore redacts
+/// credential headers and the body, and header values and the body are zeroized on drop, so a
+/// custom [`HttpTransport`] that logs requests with `{:?}` does not leak them.
+///
+/// ```
+/// use laravel_rust_oidc_core::{HttpMethod, HttpRequest};
+///
+/// let request = HttpRequest {
+///     method: HttpMethod::Post,
+///     url: url::Url::parse("https://idp.example.com/token").unwrap(),
+///     headers: vec![("Authorization".to_owned(), "Basic c2VjcmV0".to_owned())],
+///     body: Some(b"client_secret=top-secret".to_vec()),
+/// };
+/// let debug = format!("{request:?}");
+/// assert!(!debug.contains("c2VjcmV0") && !debug.contains("top-secret"));
+/// ```
+#[derive(Clone)]
 pub struct HttpRequest {
     /// Request method.
     pub method: HttpMethod,
@@ -38,8 +75,31 @@ pub struct HttpRequest {
     pub body: Option<Vec<u8>>,
 }
 
+impl fmt::Debug for HttpRequest {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("HttpRequest")
+            .field("method", &self.method)
+            .field("url", &self.url.as_str())
+            .field("headers", &redacted_headers(&self.headers))
+            .field("body_len", &self.body.as_ref().map(Vec::len))
+            .finish()
+    }
+}
+
+impl Drop for HttpRequest {
+    fn drop(&mut self) {
+        for (_, value) in &mut self.headers {
+            value.zeroize();
+        }
+        self.body.zeroize();
+    }
+}
+
 /// HTTP response returned by an [`HttpTransport`].
-#[derive(Debug, Clone)]
+///
+/// A token endpoint response body holds the access, refresh and ID tokens, so [`fmt::Debug`]
+/// shows only the body length and the body is zeroized on drop.
+#[derive(Clone)]
 pub struct HttpResponse {
     /// HTTP status code (for example `200`).
     pub status: u16,
@@ -47,6 +107,22 @@ pub struct HttpResponse {
     pub headers: Vec<(String, String)>,
     /// Raw response body bytes.
     pub body: Vec<u8>,
+}
+
+impl fmt::Debug for HttpResponse {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("HttpResponse")
+            .field("status", &self.status)
+            .field("headers", &redacted_headers(&self.headers))
+            .field("body_len", &self.body.len())
+            .finish()
+    }
+}
+
+impl Drop for HttpResponse {
+    fn drop(&mut self) {
+        self.body.zeroize();
+    }
 }
 
 impl HttpResponse {
@@ -131,7 +207,7 @@ impl ReqwestTransport {
 }
 
 impl HttpTransport for ReqwestTransport {
-    fn send<'a>(&'a self, request: HttpRequest) -> HttpFuture<'a> {
+    fn send<'a>(&'a self, mut request: HttpRequest) -> HttpFuture<'a> {
         Box::pin(async move {
             let mut builder = match request.method {
                 HttpMethod::Get => self.client.get(request.url.clone()),
@@ -142,7 +218,7 @@ impl HttpTransport for ReqwestTransport {
                 builder = builder.header(name.as_str(), value.as_str());
             }
 
-            if let Some(body) = request.body {
+            if let Some(body) = request.body.take() {
                 builder = builder.body(body);
             }
 
@@ -160,7 +236,7 @@ impl HttpTransport for ReqwestTransport {
                 });
             }
 
-            let headers = response
+            let headers: Vec<(String, String)> = response
                 .headers()
                 .iter()
                 .filter_map(|(k, v)| {
@@ -170,25 +246,26 @@ impl HttpTransport for ReqwestTransport {
                 })
                 .collect();
 
-            let mut body = Vec::new();
+            // Build the response first so the partial body is zeroized on every early return.
+            let mut out = HttpResponse {
+                status,
+                headers,
+                body: Vec::new(),
+            };
             while let Some(chunk) = response
                 .chunk()
                 .await
                 .map_err(|err| OidcError::Http(err.to_string()))?
             {
-                if body.len().saturating_add(chunk.len()) > self.max_response_bytes {
+                if out.body.len().saturating_add(chunk.len()) > self.max_response_bytes {
                     return Err(OidcError::ResponseTooLarge {
                         limit: self.max_response_bytes,
                     });
                 }
-                body.extend_from_slice(&chunk);
+                out.body.extend_from_slice(&chunk);
             }
 
-            Ok(HttpResponse {
-                status,
-                headers,
-                body,
-            })
+            Ok(out)
         })
     }
 }

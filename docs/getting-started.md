@@ -28,6 +28,8 @@ OIDC_REDIRECT_URI=https://app.example.com/auth/oidc/callback
 # OIDC_JWT_PUBLIC_KEY="-----BEGIN PUBLIC KEY-----..."
 ```
 
+`OIDC_BASE_URL` is the issuer, and it must match the `issuer` in your provider's `.well-known/openid-configuration` exactly, including any trailing slash. Logins without an email address fail with `OidcError::EmptyEmail` unless you set `OIDC_REQUIRE_EMAIL=false`.
+
 Register `OidcServiceProvider` when booting your application:
 
 ```rust

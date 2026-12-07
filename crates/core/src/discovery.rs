@@ -1,6 +1,6 @@
 //! OpenID Connect Discovery 1.0 document parsing and validation.
 
-use serde::{Deserialize, Serialize};
+use serde::{Deserialize, Deserializer, Serialize};
 use url::Url;
 
 use crate::error::{OidcError, Result};
@@ -28,20 +28,25 @@ pub struct OidcDiscovery {
     #[serde(default)]
     pub end_session_endpoint: Option<String>,
     /// Optional list of JWS signing algorithms supported for ID tokens.
-    #[serde(default)]
+    #[serde(default, deserialize_with = "null_as_empty")]
     pub id_token_signing_alg_values_supported: Vec<String>,
     /// Optional list of scopes advertised by the provider.
-    #[serde(default)]
+    #[serde(default, deserialize_with = "null_as_empty")]
     pub scopes_supported: Vec<String>,
     /// Optional list of OAuth 2.0 response types supported.
-    #[serde(default)]
+    #[serde(default, deserialize_with = "null_as_empty")]
     pub response_types_supported: Vec<String>,
     /// Optional list of PKCE `code_challenge_method` values supported.
-    #[serde(default)]
+    #[serde(default, deserialize_with = "null_as_empty")]
     pub code_challenge_methods_supported: Vec<String>,
     /// Optional list of token endpoint authentication methods supported.
-    #[serde(default)]
+    #[serde(default, deserialize_with = "null_as_empty")]
     pub token_endpoint_auth_methods_supported: Vec<String>,
+}
+
+/// Treats an explicit JSON `null` like an absent list (some providers publish `"scopes_supported": null`).
+fn null_as_empty<'de, D: Deserializer<'de>>(deserializer: D) -> std::result::Result<Vec<String>, D::Error> {
+    Ok(Option::<Vec<String>>::deserialize(deserializer)?.unwrap_or_default())
 }
 
 /// Builds the `.well-known/openid-configuration` discovery URL from a provider base URL.
@@ -89,6 +94,18 @@ impl OidcDiscovery {
     }
 
     /// Validates this discovery document against `expected_issuer` and URL policy.
+    ///
+    /// The issuer comparison is an exact string match: no trailing-slash, case or percent-encoding
+    /// normalisation (OIDC Discovery 1.0 §4.3). Configure the issuer exactly as the provider
+    /// publishes it, for example with the trailing slash some providers include.
+    ///
+    /// ```
+    /// use laravel_rust_oidc_core::OidcDiscovery;
+    ///
+    /// let doc = br#"{"issuer":"https://idp.example.com/","authorization_endpoint":"https://idp.example.com/a","token_endpoint":"https://idp.example.com/t"}"#;
+    /// assert!(OidcDiscovery::parse_and_validate(doc, "https://idp.example.com/", false).is_ok());
+    /// assert!(OidcDiscovery::parse_and_validate(doc, "https://idp.example.com", false).is_err());
+    /// ```
     pub fn validate(&self, expected_issuer: &str, allow_insecure_http: bool) -> Result<()> {
         if self.issuer != expected_issuer {
             return Err(OidcError::DiscoveryIssuerMismatch {

@@ -19,3 +19,16 @@ versioning rules: while the version is `0.x`, a minor release may break, a patch
 - UserInfo fetching via `Authorization: Bearer` supporting `application/json` and signed `application/jwt`, enforcing `userinfo.sub == id_token.sub`, plus dot-path claim extraction and pipe-separated display name helpers.
 - RP-Initiated Logout 1.0 URL builder (`end_session_endpoint`).
 - PHP 8.4 conformance oracle pinned to `kovah/laravel-socialite-oidc` v0.8.0 (24 fixtures).
+- `require_email` (`OIDC_REQUIRE_EMAIL`) defaults to `true`, matching PHP's `EmptyEmailException`.
+- Tolerant provider parsing: `expires_in` accepts numeric strings, discovery lists given as `null` are read as empty, and a malformed JWKS entry is skipped instead of rejecting the whole set.
+- Threat model (`design/threat-model.md`) and four `cargo-fuzz` targets (`jwt_verify`, `jwks_parse`, `discovery_parse`, `user_claims`) with seed corpora.
+
+### Security
+
+- Rejects `x5c` headers, duplicate JSON members in JWT headers and claims, and ID tokens whose `typ` names another token type (`at+jwt`, `logout+jwt`, `secevent+jwt`, `dpop+jwt`).
+- Never panics on a multi-byte JWT `alg` header.
+- RSA keys are measured on their minimal encoding (2048 to 8192 bits); `id-RSASSA-PSS` keys verify only `PS*`; EC SPKI curve parameters must be an OID.
+- `exchange_code` fails closed when the saved state lacks the nonce or PKCE verifier; extra authorization parameters cannot override protocol parameters.
+- JWKS and discovery fetches are single-flight; failed JWKS fetches count towards the unknown-`kid` cooldown.
+- `HttpRequest` and `HttpResponse` redact credentials and bodies in `Debug` and zeroize them on drop; provider error text is truncated and stripped of control characters.
+- `clock_skew` is capped at 10 minutes and `scopes` must include `openid`.

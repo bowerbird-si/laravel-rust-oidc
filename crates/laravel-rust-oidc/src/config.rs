@@ -31,7 +31,7 @@ use laravel_rust_oidc_core::{
 /// | `end_session_endpoint` | `OIDC_END_SESSION_ENDPOINT` | `None` |
 /// | `uses_nonce` | `OIDC_USES_NONCE` | `true` |
 /// | `uses_pkce` | `OIDC_USES_PKCE` | `true` |
-/// | `require_email` | `OIDC_REQUIRE_EMAIL` | `false` |
+/// | `require_email` | `OIDC_REQUIRE_EMAIL` | `true` |
 /// | `clock_skew_seconds` | `OIDC_CLOCK_SKEW_SECONDS` | `60` |
 /// | `jwks_cache_ttl_seconds` | `OIDC_JWKS_CACHE_TTL_SECONDS` | `3600` |
 /// | `token_auth_method` | `OIDC_TOKEN_AUTH_METHOD` | `client_secret_basic` |
@@ -100,8 +100,9 @@ pub struct OidcConfig {
     /// Enable PKCE `S256` (`OIDC_USES_PKCE`, default `true`).
     #[env("OIDC_USES_PKCE", default = true)]
     pub uses_pkce: bool,
-    /// Reject logins whose verified ID token and UserInfo contain no `email` (`OIDC_REQUIRE_EMAIL`).
-    #[env("OIDC_REQUIRE_EMAIL", default = false)]
+    /// Reject logins whose verified ID token and UserInfo contain no `email` (`OIDC_REQUIRE_EMAIL`,
+    /// default `true`, matching PHP's `EmptyEmailException`).
+    #[env("OIDC_REQUIRE_EMAIL", default = true)]
     pub require_email: bool,
     /// Allowed clock skew in seconds (`OIDC_CLOCK_SKEW_SECONDS`, default `60`).
     #[env("OIDC_CLOCK_SKEW_SECONDS", default = 60)]

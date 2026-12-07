@@ -48,7 +48,8 @@ pub enum OidcError {
         limit: usize,
     },
 
-    /// OAuth callback `state` parameter was missing or did not match.
+    /// OAuth callback `state` parameter was missing or did not match, or the saved
+    /// [`crate::AuthorizationState`] lacks the PKCE `code_verifier` the client is configured to send.
     ///
     /// PHP equivalent: `SocialiteProviders\OIDC\InvalidStateException`.
     #[error("OIDC callback state is missing or invalid")]
@@ -88,7 +89,7 @@ pub enum OidcError {
         algorithm: String,
     },
 
-    /// JWT header contained a forbidden embedded key parameter (`jwk`, `jku`, or `x5u`).
+    /// JWT header contained a forbidden embedded key parameter (`jwk`, `jku`, `x5u`, or `x5c`).
     #[error("JWT header parameter `{0}` is forbidden")]
     DisallowedHeaderParameter(&'static str),
 

@@ -11,6 +11,7 @@ use subtle::ConstantTimeEq;
 use crate::algorithm::SigningAlgorithm;
 use crate::error::{OidcError, Result};
 use crate::jwk::VerificationKey;
+use crate::strict_json;
 
 /// Default maximum serialized JWT size in bytes (64 KiB).
 pub const DEFAULT_MAX_TOKEN_BYTES: usize = 64 * 1024;
@@ -20,6 +21,14 @@ pub const DEFAULT_CLOCK_SKEW: Duration = Duration::from_secs(60);
 
 /// Default maximum age for `iat` claims (24 hours, matching BookStack `OidcIdToken`).
 pub const DEFAULT_MAX_IAT_AGE: Duration = Duration::from_secs(86_400);
+
+/// JOSE header parameters that are always rejected: embedded or remote keys and certificates.
+const FORBIDDEN_HEADER_PARAMETERS: [&str; 4] = ["jwk", "jku", "x5u", "x5c"];
+
+/// JWT `typ` values that identify a token which is not an ID token (RFC 9068, RFC 8417,
+/// OIDC Back-Channel Logout, RFC 9449). Compared case-insensitively, with or without the
+/// `application/` prefix (RFC 7515 §4.1.9).
+const NON_ID_TOKEN_TYPES: [&str; 4] = ["at+jwt", "logout+jwt", "secevent+jwt", "dpop+jwt"];
 
 /// Parsed and validated JWS header.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -183,6 +192,18 @@ pub fn verify_id_token(
     let (header, raw_payload) =
         verify_jws_signature(token, keys, &options.allowed_algorithms, options.max_token_bytes)?;
 
+    // Token-substitution defence: an access token, logout token, or other JWT signed by the same
+    // provider for this client must never be accepted as an ID token.
+    if let Some(typ) = header.typ.as_deref() {
+        let lowered = typ.to_ascii_lowercase();
+        let media = lowered.strip_prefix("application/").unwrap_or(&lowered);
+        if NON_ID_TOKEN_TYPES.contains(&media) {
+            return Err(OidcError::InvalidToken(format!(
+                "JWT `typ` `{typ}` is not an ID token"
+            )));
+        }
+    }
+
     let claims = validate_id_token_claims(raw_payload, header.algorithm, options)?;
     Ok(VerifiedIdToken { header, claims })
 }
@@ -233,28 +254,23 @@ pub fn verify_jws_signature(
     let header_bytes = URL_SAFE_NO_PAD
         .decode(header_b64.as_bytes())
         .map_err(|err| OidcError::InvalidToken(format!("invalid base64url in JWT header: {err}")))?;
-    let header_value: Value = serde_json::from_slice(&header_bytes)
-        .map_err(|err| OidcError::InvalidToken(format!("invalid JSON in JWT header: {err}")))?;
-    let header_obj = header_value
-        .as_object()
-        .ok_or_else(|| OidcError::InvalidToken("JWT header must be a JSON object".to_owned()))?;
+    let header_obj = strict_json::parse_object(&header_bytes)
+        .map_err(|err| OidcError::InvalidToken(format!("invalid JWT header JSON: {err}")))?;
 
-    // Reject embedded key header injection parameters unconditionally.
-    for forbidden in ["jwk", "jku", "x5u"] {
+    // Reject embedded or remote key header parameters unconditionally (OIDC Core §10.1: ID tokens
+    // SHOULD NOT use `x5u`, `x5c`, `jku`, or `jwk`). Keys only ever come from configuration or the
+    // discovered `jwks_uri`, never from the token being verified.
+    for forbidden in FORBIDDEN_HEADER_PARAMETERS {
         if header_obj.contains_key(forbidden) {
             return Err(OidcError::DisallowedHeaderParameter(forbidden));
         }
     }
 
     // Reject any critical header extensions (RFC 7515 §4.1.11).
-    if let Some(crit) = header_obj.get("crit") {
-        match crit.as_array() {
-            Some(items) if items.is_empty() => {
-                // RFC 7515 §4.1.11 forbids an empty `crit` array as well.
-                return Err(OidcError::UnsupportedCriticalHeader);
-            }
-            _ => return Err(OidcError::UnsupportedCriticalHeader),
-        }
+    // No extensions are understood, so any `crit` (including an empty array, which RFC 7515 §4.1.11
+    // forbids) fails closed.
+    if header_obj.contains_key("crit") {
+        return Err(OidcError::UnsupportedCriticalHeader);
     }
 
     // Strict algorithm pinning: parse header `alg` and look it up in `allowed_algorithms`.
@@ -349,12 +365,8 @@ pub fn verify_jws_signature(
     let payload_bytes = URL_SAFE_NO_PAD
         .decode(payload_b64.as_bytes())
         .map_err(|err| OidcError::InvalidToken(format!("invalid base64url in JWT payload: {err}")))?;
-    let payload_value: Value = serde_json::from_slice(&payload_bytes)
-        .map_err(|err| OidcError::InvalidToken(format!("invalid JSON in JWT payload: {err}")))?;
-    let payload_obj = payload_value
-        .as_object()
-        .cloned()
-        .ok_or_else(|| OidcError::InvalidToken("JWT payload must be a JSON object".to_owned()))?;
+    let payload_obj = strict_json::parse_object(&payload_bytes)
+        .map_err(|err| OidcError::InvalidToken(format!("invalid JWT payload JSON: {err}")))?;
 
     Ok((
         JwtHeader {

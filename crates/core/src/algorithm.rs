@@ -68,11 +68,29 @@ impl SigningAlgorithm {
     }
 
     /// Parses a JWS `alg` header value, rejecting `none` and symmetric `HS*` explicitly.
+    ///
+    /// Matching is case-sensitive (RFC 7515 §4.1.1), so `rs256` is unsupported. Never panics, even
+    /// for non-ASCII input.
+    ///
+    /// ```
+    /// use laravel_rust_oidc_core::SigningAlgorithm;
+    ///
+    /// assert_eq!(SigningAlgorithm::parse_jws_alg("PS256").ok(), Some(SigningAlgorithm::Ps256));
+    /// assert!(SigningAlgorithm::parse_jws_alg("rs256").is_err());
+    /// assert!(SigningAlgorithm::parse_jws_alg("NoNe").is_err());
+    /// assert!(SigningAlgorithm::parse_jws_alg("\u{20ac}RS256").is_err());
+    /// ```
     pub fn parse_jws_alg(value: &str) -> Result<Self> {
         if value.eq_ignore_ascii_case("none") {
             return Err(OidcError::DisallowedAlgorithm(value.to_owned()));
         }
-        if value.len() >= 2 && value[..2].eq_ignore_ascii_case("hs") {
+        // Byte-level prefix check: slicing `&value[..2]` would panic when the header `alg` starts with
+        // a multi-byte UTF-8 character (attacker-controlled input parsed before signature checks).
+        if value
+            .as_bytes()
+            .get(..2)
+            .is_some_and(|prefix| prefix.eq_ignore_ascii_case(b"hs"))
+        {
             return Err(OidcError::DisallowedAlgorithm(value.to_owned()));
         }
 
@@ -111,5 +129,56 @@ impl FromStr for SigningAlgorithm {
 
     fn from_str(s: &str) -> Result<Self> {
         Self::parse_jws_alg(s.trim())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::SigningAlgorithm;
+    use crate::error::OidcError;
+
+    #[test]
+    fn parse_jws_alg_never_panics_on_multibyte_prefixes() {
+        for raw in [
+            "\u{20ac}",
+            "\u{20ac}S256",
+            "h\u{e9}",
+            "\u{e9}",
+            "\u{1f600}RS256",
+            "H",
+        ] {
+            assert!(
+                SigningAlgorithm::parse_jws_alg(raw).is_err(),
+                "{raw:?} must be rejected"
+            );
+        }
+    }
+
+    #[test]
+    fn parse_jws_alg_rejects_none_and_hmac_in_any_case() {
+        for raw in ["none", "NONE", "nOnE", "HS256", "hs384", "Hs512", "HSXYZ"] {
+            assert!(
+                matches!(
+                    SigningAlgorithm::parse_jws_alg(raw),
+                    Err(OidcError::DisallowedAlgorithm(_))
+                ),
+                "{raw:?} must be a disallowed algorithm"
+            );
+        }
+        for raw in ["rs256", "es256", "eddsa", "ES512", "RS1", ""] {
+            assert!(matches!(
+                SigningAlgorithm::parse_jws_alg(raw),
+                Err(OidcError::UnsupportedAlgorithm(_))
+            ));
+        }
+    }
+
+    #[test]
+    fn at_hash_digest_matches_signing_hash_size() {
+        assert_eq!(SigningAlgorithm::Rs256.digest_algorithm().output_len(), 32);
+        assert_eq!(SigningAlgorithm::Ps384.digest_algorithm().output_len(), 48);
+        assert_eq!(SigningAlgorithm::Es384.digest_algorithm().output_len(), 48);
+        assert_eq!(SigningAlgorithm::Rs512.digest_algorithm().output_len(), 64);
+        assert_eq!(SigningAlgorithm::EdDsa.digest_algorithm().output_len(), 64);
     }
 }

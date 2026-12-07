@@ -28,7 +28,7 @@ Map configuration keys, provider methods, and exception types from `kovah/larave
 | `InvalidTokenException` | `OidcError::InvalidToken` / `OidcError::TokenTooLarge` |
 | `JwtVerificationException` | `OidcError::InvalidSignature` / `OidcError::TokenExpired` / `OidcError::DisallowedAlgorithm` / `OidcError::AlgorithmNotAllowed` |
 | `InvalidNonceException` | `OidcError::InvalidNonce` |
-| `EmptyEmailException` | `OidcError::EmptyEmail` (when `require_email = true`) |
+| `EmptyEmailException` | `OidcError::EmptyEmail` (`require_email` is `true` by default, as in PHP) |
 
 ## Configuration keys
 
@@ -36,7 +36,7 @@ Map configuration keys, provider methods, and exception types from `kovah/larave
 
 | Environment variable | Equivalent PHP key | Default |
 | --- | --- | --- |
-| `OIDC_BASE_URL` or `OIDC_ISSUER` | `services.oidc.base_url` / `oidc.issuer` | `""` |
+| `OIDC_BASE_URL` or `OIDC_ISSUER` | `services.oidc.base_url` / `oidc.issuer` | `""` (must equal the provider's `issuer` exactly) |
 | `OIDC_CLIENT_ID` | `services.oidc.client_id` | `""` |
 | `OIDC_CLIENT_SECRET` | `services.oidc.client_secret` | `""` |
 | `OIDC_REDIRECT_URI` | `services.oidc.redirect` | `""` |
@@ -46,9 +46,13 @@ Map configuration keys, provider methods, and exception types from `kovah/larave
 | `OIDC_DISCOVER` or `OIDC_ISSUER_DISCOVER` | `oidc.discover` | `true` |
 | `OIDC_AUTH_ENDPOINT`, `OIDC_TOKEN_ENDPOINT`, `OIDC_USERINFO_ENDPOINT`, `OIDC_JWKS_URI`, `OIDC_END_SESSION_ENDPOINT` | `oidc.*_endpoint` | discovered |
 | `OIDC_TOKEN_AUTH_METHOD` | Basic (BookStack) / Post (`kovah`) | `client_secret_basic` |
+| `OIDC_REQUIRE_EMAIL` | always on (`EmptyEmailException`) | `true` |
 
 ## Deliberate differences from PHP
 
 1. **JWT signature verification is mandatory (`mandatory-jwt-verification`):** `kovah/laravel-socialite-oidc` defaults `verify_jwt` to `false` and decodes base64 payloads without verifying signatures. `laravel-rust-oidc` always verifies the signature against pinned asymmetric algorithms and either static keys or JWKS. Remove `verify_jwt = false` when migrating and configure `OIDC_JWT_PUBLIC_KEY` or allow discovery of `jwks_uri`.
 2. **UserInfo uses `Authorization: Bearer` (`userinfo-fallback-and-bearer-auth`):** PHP passes `?access_token=` in the URL query string. Rust sends the token in the `Authorization: Bearer` header per RFC 6750 §2.1 and rejects any UserInfo response whose `sub` does not equal the ID token's `sub` per OIDC Core §5.3.4.
-3. **Explicit session state (`laravel-service-provider-and-config`):** Instead of writing to a global session inside Socialite, `authorization_url` returns an `AuthorizationState` struct that your handler stores in the user's session and passes back to `exchange_code`.
+3. **Explicit session state (`laravel-service-provider-and-config`):** Instead of writing to a global session inside Socialite, `authorization_url` returns an `AuthorizationState` struct that your handler stores in the user's session and passes back to `exchange_code`. A saved state that lacks the nonce fails with `InvalidNonce` (as in PHP); one that lacks the PKCE verifier fails with `InvalidState` before the token request.
+4. **Strict issuer and claim checks (`strict-issuer-and-claim-validation`):** PHP never compares the issuer. Rust requires the discovery `issuer` and the ID token `iss` to equal `OIDC_BASE_URL` byte for byte (OIDC Discovery §4.3). Some providers publish an issuer with a trailing slash (for example `https://auth.example.com/application/o/app/`); copy the `issuer` value from the provider's `.well-known/openid-configuration` into `OIDC_BASE_URL`. Rust also requires `aud` to contain the client ID (with `azp` checked), requires `exp` and `iat`, and refuses `http://` endpoints.
+5. **Reserved authorization parameters (`reserved-authorization-parameters`):** `Socialite::driver('oidc')->with([...])` can override `state`, `nonce` or the PKCE fields in PHP. `authorization_url(&[...])` returns `OidcError::Configuration` for those names; set scopes through `OIDC_SCOPES` instead.
+6. **UserInfo is merged, not substituted:** when the ID token has no email, PHP replaces the whole claim set with the UserInfo response. Rust merges UserInfo into the verified ID token claims, keeping `iss`, `sub`, `aud`, `azp`, `exp`, `iat`, `nbf`, `nonce` and `at_hash` from the ID token, so `user.raw` contains both.

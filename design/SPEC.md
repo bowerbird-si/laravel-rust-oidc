@@ -20,12 +20,15 @@ The workspace splits into two crates:
    - `alg: "none"` (in any case) or missing/empty `alg`,
    - symmetric `HS256`/`HS384`/`HS512` (any `HS*` algorithm) to prevent RSA/EC public key confusion attacks,
    - any algorithm not present in `allowed_algorithms`,
-   - non-empty `crit` headers (unknown critical header parameters, RFC 7515 §4.1.11),
-   - embedded key headers (`jwk`, `jku`, `x5u`).
+   - any `crit` header (RFC 7515 §4.1.11; no extensions are understood),
+   - embedded key or certificate headers (`jwk`, `jku`, `x5u`, `x5c`),
+   - duplicate JSON member names in the header or claims (RFC 7515 §5.2, RFC 7519 §7.2),
+   - for ID tokens, a `typ` naming another token type (`at+jwt`, `logout+jwt`, `secevent+jwt`, `dpop+jwt`).
 5. **Key sources and JWKS caching:**
    - Static PEM public keys (SubjectPublicKeyInfo `BEGIN PUBLIC KEY`, PKCS#1 `BEGIN RSA PUBLIC KEY`, X.509 certificate `BEGIN CERTIFICATE`) and static JWK JSON keys.
    - Remote JWKS fetched from `jwks_uri`, bounded to at most 64 keys, filtered by `kid`, `kty`, `use == "sig"` (or absent), `key_ops` containing `"verify"` (or absent), and optional JWK `alg` compatibility.
-   - Bounded TTL caching (default 3600s) with rate-limited single refresh on unknown `kid` (default 30s cooldown) to support zero-downtime key rotation without enabling JWKS DoS amplification.
+   - Bounded TTL caching (default 3600s) with rate-limited single refresh on unknown `kid` (default 30s cooldown, counting failed attempts) to support zero-downtime key rotation without enabling JWKS DoS amplification. Concurrent fetches are coalesced behind one refresh lock.
+   - RSA keys must be 2048 to 8192 bits on their minimal encoding; `id-RSASSA-PSS` SPKI keys verify only `PS*`.
 6. **Discovery and outbound HTTP safety:**
    - Discovery fetches `<base_url>/.well-known/openid-configuration` (stripping trailing slashes) and enforces exact equality `discovery.issuer == configured_issuer` (OIDC Discovery §4.3).
    - Manual endpoint configuration works without discovery (`authorization_endpoint`, `token_endpoint`, `userinfo_endpoint`, `jwks_uri`, `end_session_endpoint`).
@@ -36,7 +39,8 @@ The workspace splits into two crates:
    - Generates CSPRNG `state`, `nonce`, and PKCE `S256` (`code_verifier`, `code_challenge`, `code_challenge_method = "S256"`).
    - Stores secrets in `AuthorizationState` with `ZeroizeOnDrop` and redacted `Debug`.
    - Verifies callback `state` in constant time before exchanging the authorization code.
-   - Supports configurable scopes (default `openid email profile`, space-separated) and extra query parameters.
+   - Supports configurable scopes (default `openid email profile`, space-separated; `openid` required) and extra query parameters, which may not override the protocol parameters.
+   - `exchange_code` fails closed when the saved state lacks the nonce (`InvalidNonce`) or PKCE verifier (`InvalidState`) the client is configured to use.
 8. **Token exchange and ID token validation:**
    - Exchanges authorization codes with `grant_type=authorization_code`, PKCE `code_verifier`, and configurable client authentication (`client_secret_basic` or `client_secret_post`).
    - Validates `iss` (exact match), `aud` (contains `client_id`, and if multiple audiences exist requires `azp == client_id`; if `azp` is present requires `azp == client_id`), non-empty `sub`, required `exp` with bounded `clock_skew` (default 60s), optional `nbf` with `clock_skew`, `iat` sanity window (future bound `now + clock_skew` and max age default 24h), constant-time `nonce` match when `uses_nonce` is enabled, and optional `at_hash` verification when `access_token` is supplied.
@@ -53,4 +57,6 @@ The workspace splits into two crates:
 1. **Mandatory JWT signature verification:** PHP defaults `verify_jwt` to `false` and falls back to unsigned base64 payload decoding. Rust always verifies signatures against pinned algorithms and configured/discovered keys.
 2. **Bearer header for UserInfo:** PHP sends `access_token` in the UserInfo URL query string (`?access_token=...`), which risks leaking tokens into logs and proxies. Rust sends `Authorization: Bearer <access_token>` per RFC 6750 §2.1 and OIDC Core §5.3.1.
 3. **Strict OIDC Core 1.0 claim and discovery checks:** Rust enforces exact discovery issuer matching, `iss`/`aud`/`azp`/`exp`/`nbf`/`iat`/`sub` validation, constant-time `state`/`nonce` checks, `userinfo.sub == id_token.sub`, and HTTPS-by-default endpoint validation.
-4. **Laravel for Rust adapter shape:** PHP integrates via Socialite's `SocialiteWasCalled` event and session facade. Rust provides `OidcConfig` (`Section`), `OidcServiceProvider`, and an explicit `AuthorizationState` value that callers persist in their session store.
+4. **Reserved authorization parameters:** PHP's `array_merge` lets `with()` override `state`, `nonce` and the PKCE fields; Rust rejects those keys.
+5. **UserInfo merge:** PHP replaces the claim set with UserInfo when the email is missing; Rust merges, keeping the ID token's protocol claims.
+6. **Laravel for Rust adapter shape:** PHP integrates via Socialite's `SocialiteWasCalled` event and session facade. Rust provides `OidcConfig` (`Section`), `OidcServiceProvider`, and an explicit `AuthorizationState` value that callers persist in their session store.
