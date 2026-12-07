@@ -25,7 +25,9 @@ versioning rules: while the version is `0.x`, a minor release may break, a patch
 
 ### Security
 
-- Rejects `x5c` headers, duplicate JSON members in JWT headers and claims, and ID tokens whose `typ` names another token type (`at+jwt`, `logout+jwt`, `secevent+jwt`, `dpop+jwt`).
+- Rejects `x5c` headers, duplicate JSON members in JWT headers and claims, parameterized `id-RSASSA-PSS` SPKI keys, and non-generic ID token `typ` headers (allowlists absent, `JWT`, and `application/jwt`).
+- Defaults to single-audience enforcement (`require_single_audience = true`) with explicit `trusted_audiences` allowlisting for multi-audience ID tokens and signed UserInfo JWTs.
+- Clears stale or non-boolean `email_verified`/`phone_number_verified` claims when merging UserInfo overrides, and requires case-insensitive `Bearer` token type and strict RFC 9110 UserInfo `Content-Type` validation.
 - Never panics on a multi-byte JWT `alg` header.
 - RSA keys are measured on their minimal encoding (2048 to 8192 bits); `id-RSASSA-PSS` keys verify only `PS*`; EC SPKI curve parameters must be an OID.
 - `exchange_code` fails closed when the saved state lacks the nonce or PKCE verifier; extra authorization parameters cannot override protocol parameters.
