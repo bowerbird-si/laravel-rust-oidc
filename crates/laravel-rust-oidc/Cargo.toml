@@ -1,10 +1,10 @@
 [package]
 name = "laravel-rust-oidc"
-description = "Rust port of kovah/laravel-socialite-oidc: openID Connect client, discovery, PKCE and JWT verification for Laravel for Rust. Community package, not affiliated with Laravel."
+description = "Rust port of kovah/laravel-socialite-oidc: OpenID Connect client, discovery, PKCE and JWT verification for Laravel for Rust. Community package, not affiliated with Laravel."
 documentation = "https://docs.rs/laravel-rust-oidc"
 readme = "README.md"
-keywords = ["laravel", "oidc", "laravel-socialite-oi", "kovah"]
-categories = ["web-programming"]
+keywords = ["laravel", "oidc", "laravel-socialite-oi", "kovah", "openid-connect"]
+categories = ["authentication", "web-programming"]
 include = ["src/**", "examples/**", "README.md", "LICENSE", "NOTICE", "Cargo.toml"]
 version.workspace = true
 edition.workspace = true
@@ -15,6 +15,15 @@ homepage.workspace = true
 authors.workspace = true
 
 [dependencies]
+laravel-rust.workspace = true
+laravel-rust-oidc-core.workspace = true
+serde_json.workspace = true
+url.workspace = true
+
+[dev-dependencies]
+base64.workspace = true
+ring.workspace = true
+tokio = { version = "1", features = ["macros", "rt-multi-thread"] }
 
 [lints]
 workspace = true

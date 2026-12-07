@@ -1,0 +1,174 @@
+{
+  "cases": [
+    {
+      "id": "jwt-valid-rs256-static-pem",
+      "fn": "verify_jwt",
+      "token": "eyJhbGciOiJSUzI1NiIsInR5cCI6IkpXVCIsImtpZCI6InJzYS10ZXN0LTEifQ.eyJpc3MiOiJodHRwczpcL1wvaWRwLmV4YW1wbGUuY29tIiwic3ViIjoidXNlci0xMjM0NSIsImF1ZCI6ImNsaWVudC1hcHAiLCJleHAiOjQxMDI0NDQ4MDAsImlhdCI6MTcwMDAwMDAwMCwibm9uY2UiOiJub25jZS1maXh0dXJlLTAwMSIsImVtYWlsIjoiYWRhQGV4YW1wbGUuY29tIiwiZW1haWxfdmVyaWZpZWQiOnRydWUsIm5hbWUiOiJBZGEgTG92ZWxhY2UiLCJuaWNrbmFtZSI6ImFkYSIsImdpdmVuX25hbWUiOiJBZGEiLCJmYW1pbHlfbmFtZSI6IkxvdmVsYWNlIiwiaWRwIjoiY29ycG9yYXRlLXNzbyIsInJvbGUiOiJhZG1pbiIsImdyb3VwcyI6WyJlbmdpbmVlcmluZyIsInNlY3VyaXR5Il19.anZ-q_vJppt_GZL5CToMXmPM-7NEI3ufG3isBlRYBxCw9Mzo6n91DZfix-wwNnGbp39g-zVNbPe9FbsYOnoMzSUyrdd9KUDsICSS55Sniy8d5TKVcj310BtVMQCuKiUEfHM3CftkWvLIlvluB_44UBjVyLiRwgHGTIj0lwJ8KG5O8sG0cczXhu5Zw3LVrEItPmO1qZ8O557fxYrR9x_wUrgQRuCSm-ZT0gWANZ9BoSvwDLAB_2BdC3T-D0wANbqOqdgAjQT-yhaUh8sNxu5zOAm640tXW7pdCi7QUbHRfTHuXRiJ2vFaIBjMRzXMZ5GAfg0THvFs-Pzx8Q_vlGl8_w",
+      "public_key_pem": "-----BEGIN PUBLIC KEY-----\nMIIBIjANBgkqhkiG9w0BAQEFAAOCAQ8AMIIBCgKCAQEArrrONlM/rWTLQUIGFS3/\nBtTxHjmsJEztR/H5Cz8fI7y/UsAmq4TKavza45AVo6AmzEoVhilx4WnO2uW64pa4\nvblTZU9nR8lLnklXcolISVq5yVgu5OpIMUiLE2CqooeTeGvjamekak+QnxmYBHjD\nZQ2IWalMmnHHGvZgOC2YNqmSmhuMXwXOF1AhSHh9/rsWhIZoLXUbaHZ9NRYc/EbN\nzPiJ5dxQ05oriTaVYZdF6CXWVMwUBggftu1stVSS6qjGTV6RWeiVSlZaWZSsmE6N\n/MtWOFE28hwSciAWmz1XDKiTncjfmSfVqlDgpCjK7IbOt4HvSJC/R6ilK2dMP2z7\nuQIDAQAB\n-----END PUBLIC KEY-----\n",
+      "jwks": null,
+      "expected_nonce": "nonce-fixture-001",
+      "allowed_algs": [
+        "RS256"
+      ]
+    },
+    {
+      "id": "jwt-tampered-signature-rs256",
+      "fn": "verify_jwt",
+      "token": "eyJhbGciOiJSUzI1NiIsInR5cCI6IkpXVCIsImtpZCI6InJzYS10ZXN0LTEifQ.eyJpc3MiOiJodHRwczpcL1wvaWRwLmV4YW1wbGUuY29tIiwic3ViIjoidXNlci0xMjM0NSIsImF1ZCI6ImNsaWVudC1hcHAiLCJleHAiOjQxMDI0NDQ4MDAsImlhdCI6MTcwMDAwMDAwMCwibm9uY2UiOiJub25jZS1maXh0dXJlLTAwMSIsImVtYWlsIjoiYWRhQGV4YW1wbGUuY29tIiwiZW1haWxfdmVyaWZpZWQiOnRydWUsIm5hbWUiOiJBZGEgTG92ZWxhY2UiLCJuaWNrbmFtZSI6ImFkYSIsImdpdmVuX25hbWUiOiJBZGEiLCJmYW1pbHlfbmFtZSI6IkxvdmVsYWNlIiwiaWRwIjoiY29ycG9yYXRlLXNzbyIsInJvbGUiOiJhZG1pbiIsImdyb3VwcyI6WyJlbmdpbmVlcmluZyIsInNlY3VyaXR5Il19.anZ-q_vJppt_GZL5CToMXmPM-7NEI3ufG3isBlRYBxCw9Mzo6n91DZfix-wwNnGbp39g-zVNbPe9FbsYOnoMzSUyrdd9KUDsICSS55Sniy8d5TKVcj310BtVMQCuKiUEfHM3CftkWvLIlvluB_44UBjVyLiRwgHGTIj0lwJ8KG5O8sG0cczXhu5Zw3LVrEItPmO1qZ8O557fxYrR9x_wUrgQRuCSm-ZT0gWANZ9BoSvwDLAB_2BdC3T-D0wANbqOqdgAjQT-yhaUh8sNxu5zOAm640tXW7pdCi7QUbHRfTHuXRiJ2vFaIBjMRzXMZ5GAfg0THvFs-Pzx8Q_vlGAAAA",
+      "public_key_pem": "-----BEGIN PUBLIC KEY-----\nMIIBIjANBgkqhkiG9w0BAQEFAAOCAQ8AMIIBCgKCAQEArrrONlM/rWTLQUIGFS3/\nBtTxHjmsJEztR/H5Cz8fI7y/UsAmq4TKavza45AVo6AmzEoVhilx4WnO2uW64pa4\nvblTZU9nR8lLnklXcolISVq5yVgu5OpIMUiLE2CqooeTeGvjamekak+QnxmYBHjD\nZQ2IWalMmnHHGvZgOC2YNqmSmhuMXwXOF1AhSHh9/rsWhIZoLXUbaHZ9NRYc/EbN\nzPiJ5dxQ05oriTaVYZdF6CXWVMwUBggftu1stVSS6qjGTV6RWeiVSlZaWZSsmE6N\n/MtWOFE28hwSciAWmz1XDKiTncjfmSfVqlDgpCjK7IbOt4HvSJC/R6ilK2dMP2z7\nuQIDAQAB\n-----END PUBLIC KEY-----\n",
+      "jwks": null,
+      "expected_nonce": "nonce-fixture-001",
+      "allowed_algs": [
+        "RS256"
+      ]
+    },
+    {
+      "id": "jwt-expired-rs256",
+      "fn": "verify_jwt",
+      "token": "eyJhbGciOiJSUzI1NiIsInR5cCI6IkpXVCIsImtpZCI6InJzYS10ZXN0LTEifQ.eyJpc3MiOiJodHRwczpcL1wvaWRwLmV4YW1wbGUuY29tIiwic3ViIjoidXNlci0xMjM0NSIsImF1ZCI6ImNsaWVudC1hcHAiLCJleHAiOjEwMDAwMDM2MDAsImlhdCI6MTAwMDAwMDAwMCwibm9uY2UiOiJub25jZS1maXh0dXJlLTAwMSIsImVtYWlsIjoiYWRhQGV4YW1wbGUuY29tIiwiZW1haWxfdmVyaWZpZWQiOnRydWUsIm5hbWUiOiJBZGEgTG92ZWxhY2UiLCJuaWNrbmFtZSI6ImFkYSIsImdpdmVuX25hbWUiOiJBZGEiLCJmYW1pbHlfbmFtZSI6IkxvdmVsYWNlIiwiaWRwIjoiY29ycG9yYXRlLXNzbyIsInJvbGUiOiJhZG1pbiIsImdyb3VwcyI6WyJlbmdpbmVlcmluZyIsInNlY3VyaXR5Il19.QyT-CHEVg8zqHoWOvdoBcnVbcrJJ2XlBcYne1ghCbVHtWE76RBr-UFjaSKrmzOW0fMK5zoJ-00be_7EaRvarr9KwTylDU1Oy_LHVKPU6KaYoRNTPPBP6isKliczEmZ6bLbSOaHZgtN_iPIX7TJtvRXZJn5rXcwuwZaiYNVHjlxrgtgsyg9bZlhc8hPN5j2TDvMB6I58NFb8DvYWeiZ6qfxg09GWfiUAkKTGpDiuewmseUw-5PBwU-b8Y6Mtd5aUWuYFar002a_tiCG21lMSjPNtgHxTgbCPBG2l_JzRmGD8xbagHUriyefeip5chXARUWtclfA_GAIYWdsZvNTpMGg",
+      "public_key_pem": "-----BEGIN PUBLIC KEY-----\nMIIBIjANBgkqhkiG9w0BAQEFAAOCAQ8AMIIBCgKCAQEArrrONlM/rWTLQUIGFS3/\nBtTxHjmsJEztR/H5Cz8fI7y/UsAmq4TKavza45AVo6AmzEoVhilx4WnO2uW64pa4\nvblTZU9nR8lLnklXcolISVq5yVgu5OpIMUiLE2CqooeTeGvjamekak+QnxmYBHjD\nZQ2IWalMmnHHGvZgOC2YNqmSmhuMXwXOF1AhSHh9/rsWhIZoLXUbaHZ9NRYc/EbN\nzPiJ5dxQ05oriTaVYZdF6CXWVMwUBggftu1stVSS6qjGTV6RWeiVSlZaWZSsmE6N\n/MtWOFE28hwSciAWmz1XDKiTncjfmSfVqlDgpCjK7IbOt4HvSJC/R6ilK2dMP2z7\nuQIDAQAB\n-----END PUBLIC KEY-----\n",
+      "jwks": null,
+      "expected_nonce": "nonce-fixture-001",
+      "allowed_algs": [
+        "RS256"
+      ]
+    },
+    {
+      "id": "jwt-wrong-nonce-rs256",
+      "fn": "verify_jwt",
+      "token": "eyJhbGciOiJSUzI1NiIsInR5cCI6IkpXVCIsImtpZCI6InJzYS10ZXN0LTEifQ.eyJpc3MiOiJodHRwczpcL1wvaWRwLmV4YW1wbGUuY29tIiwic3ViIjoidXNlci0xMjM0NSIsImF1ZCI6ImNsaWVudC1hcHAiLCJleHAiOjQxMDI0NDQ4MDAsImlhdCI6MTcwMDAwMDAwMCwibm9uY2UiOiJ3cm9uZy1ub25jZSIsImVtYWlsIjoiYWRhQGV4YW1wbGUuY29tIiwiZW1haWxfdmVyaWZpZWQiOnRydWUsIm5hbWUiOiJBZGEgTG92ZWxhY2UiLCJuaWNrbmFtZSI6ImFkYSIsImdpdmVuX25hbWUiOiJBZGEiLCJmYW1pbHlfbmFtZSI6IkxvdmVsYWNlIiwiaWRwIjoiY29ycG9yYXRlLXNzbyIsInJvbGUiOiJhZG1pbiIsImdyb3VwcyI6WyJlbmdpbmVlcmluZyIsInNlY3VyaXR5Il19.M-Ypu4f4V53QxJAgyMCYa6vuNTi5nmq_iYMc54K9N5EU0yJjWuOaLeTOt2VNQ604lktW_BgD5AMPbparG-B4J06G1_hC95ZGlmmZAndXKoMje43KdSXl1apeIOuX2Xy7U3GxnU9qoQnHR3wBSLhEVNvOoG0-INiuLpKNIVZ5Vh3n1s0gOSSbAaYPNG3XeqhY0jXtUgLCxjtOIqDZc5zbTOYOVEZNrOGu2gSxOLgEjIY_nz1Qq4jNZKhCvgRdFzBivVM66__FElpJjOK77HSEFIxJbQnKZlG2aIo-jUi3vH813278hUhF-_m6Xi0udB9tjyXDTKkJcs42e97O-ohXjw",
+      "public_key_pem": "-----BEGIN PUBLIC KEY-----\nMIIBIjANBgkqhkiG9w0BAQEFAAOCAQ8AMIIBCgKCAQEArrrONlM/rWTLQUIGFS3/\nBtTxHjmsJEztR/H5Cz8fI7y/UsAmq4TKavza45AVo6AmzEoVhilx4WnO2uW64pa4\nvblTZU9nR8lLnklXcolISVq5yVgu5OpIMUiLE2CqooeTeGvjamekak+QnxmYBHjD\nZQ2IWalMmnHHGvZgOC2YNqmSmhuMXwXOF1AhSHh9/rsWhIZoLXUbaHZ9NRYc/EbN\nzPiJ5dxQ05oriTaVYZdF6CXWVMwUBggftu1stVSS6qjGTV6RWeiVSlZaWZSsmE6N\n/MtWOFE28hwSciAWmz1XDKiTncjfmSfVqlDgpCjK7IbOt4HvSJC/R6ilK2dMP2z7\nuQIDAQAB\n-----END PUBLIC KEY-----\n",
+      "jwks": null,
+      "expected_nonce": "nonce-fixture-001",
+      "allowed_algs": [
+        "RS256"
+      ]
+    },
+    {
+      "id": "jwt-missing-nonce-rs256",
+      "fn": "verify_jwt",
+      "token": "eyJhbGciOiJSUzI1NiIsInR5cCI6IkpXVCIsImtpZCI6InJzYS10ZXN0LTEifQ.eyJpc3MiOiJodHRwczpcL1wvaWRwLmV4YW1wbGUuY29tIiwic3ViIjoidXNlci0xMjM0NSIsImF1ZCI6ImNsaWVudC1hcHAiLCJleHAiOjQxMDI0NDQ4MDAsImlhdCI6MTcwMDAwMDAwMCwiZW1haWwiOiJhZGFAZXhhbXBsZS5jb20iLCJlbWFpbF92ZXJpZmllZCI6dHJ1ZSwibmFtZSI6IkFkYSBMb3ZlbGFjZSIsIm5pY2tuYW1lIjoiYWRhIiwiZ2l2ZW5fbmFtZSI6IkFkYSIsImZhbWlseV9uYW1lIjoiTG92ZWxhY2UiLCJpZHAiOiJjb3Jwb3JhdGUtc3NvIiwicm9sZSI6ImFkbWluIiwiZ3JvdXBzIjpbImVuZ2luZWVyaW5nIiwic2VjdXJpdHkiXX0.H1Eod6AYOswmJiapmQ2a_m0QBM8TzRKn3x8ih_TGVCCqWvDcmNbknTUkZsbH-DC6F58j_yUDmywwkPvxpHLDHghNR0MVnw3zyqJoZJwv4WWWQeI_miLibS1azhN-C92dm8HGOcOnyiJhXnG7-hjTzfsXaUjylF5heRR6VTmFta2Ok8WV6qQhgtvKB893pdCHXwRTZGyCS5V5-So6V79dkRkkTZo7sK62YQlATK9eZOVYZlMDGmzDrHW4x5RLrMR8a2c420Ad1P_rBaOFrmfag0benex6oGFW9nxScbJdnPBp-bowkkI7VSHEhD0LImSdnb9w-N0sH9v0kMSN8zsfAQ",
+      "public_key_pem": "-----BEGIN PUBLIC KEY-----\nMIIBIjANBgkqhkiG9w0BAQEFAAOCAQ8AMIIBCgKCAQEArrrONlM/rWTLQUIGFS3/\nBtTxHjmsJEztR/H5Cz8fI7y/UsAmq4TKavza45AVo6AmzEoVhilx4WnO2uW64pa4\nvblTZU9nR8lLnklXcolISVq5yVgu5OpIMUiLE2CqooeTeGvjamekak+QnxmYBHjD\nZQ2IWalMmnHHGvZgOC2YNqmSmhuMXwXOF1AhSHh9/rsWhIZoLXUbaHZ9NRYc/EbN\nzPiJ5dxQ05oriTaVYZdF6CXWVMwUBggftu1stVSS6qjGTV6RWeiVSlZaWZSsmE6N\n/MtWOFE28hwSciAWmz1XDKiTncjfmSfVqlDgpCjK7IbOt4HvSJC/R6ilK2dMP2z7\nuQIDAQAB\n-----END PUBLIC KEY-----\n",
+      "jwks": null,
+      "expected_nonce": "nonce-fixture-001",
+      "allowed_algs": [
+        "RS256"
+      ]
+    },
+    {
+      "id": "jwt-alg-none-rejected",
+      "fn": "verify_jwt",
+      "token": "eyJhbGciOiJub25lIiwidHlwIjoiSldUIn0.eyJpc3MiOiJodHRwczpcL1wvaWRwLmV4YW1wbGUuY29tIiwic3ViIjoidXNlci0xMjM0NSIsImF1ZCI6ImNsaWVudC1hcHAiLCJleHAiOjQxMDI0NDQ4MDAsImlhdCI6MTcwMDAwMDAwMCwibm9uY2UiOiJub25jZS1maXh0dXJlLTAwMSIsImVtYWlsIjoiYWRhQGV4YW1wbGUuY29tIiwiZW1haWxfdmVyaWZpZWQiOnRydWUsIm5hbWUiOiJBZGEgTG92ZWxhY2UiLCJuaWNrbmFtZSI6ImFkYSIsImdpdmVuX25hbWUiOiJBZGEiLCJmYW1pbHlfbmFtZSI6IkxvdmVsYWNlIiwiaWRwIjoiY29ycG9yYXRlLXNzbyIsInJvbGUiOiJhZG1pbiIsImdyb3VwcyI6WyJlbmdpbmVlcmluZyIsInNlY3VyaXR5Il19.",
+      "public_key_pem": "-----BEGIN PUBLIC KEY-----\nMIIBIjANBgkqhkiG9w0BAQEFAAOCAQ8AMIIBCgKCAQEArrrONlM/rWTLQUIGFS3/\nBtTxHjmsJEztR/H5Cz8fI7y/UsAmq4TKavza45AVo6AmzEoVhilx4WnO2uW64pa4\nvblTZU9nR8lLnklXcolISVq5yVgu5OpIMUiLE2CqooeTeGvjamekak+QnxmYBHjD\nZQ2IWalMmnHHGvZgOC2YNqmSmhuMXwXOF1AhSHh9/rsWhIZoLXUbaHZ9NRYc/EbN\nzPiJ5dxQ05oriTaVYZdF6CXWVMwUBggftu1stVSS6qjGTV6RWeiVSlZaWZSsmE6N\n/MtWOFE28hwSciAWmz1XDKiTncjfmSfVqlDgpCjK7IbOt4HvSJC/R6ilK2dMP2z7\nuQIDAQAB\n-----END PUBLIC KEY-----\n",
+      "jwks": null,
+      "expected_nonce": "nonce-fixture-001",
+      "allowed_algs": [
+        "RS256"
+      ]
+    },
+    {
+      "id": "jwt-hs256-key-confusion-rejected",
+      "fn": "verify_jwt",
+      "token": "eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJpc3MiOiJodHRwczpcL1wvaWRwLmV4YW1wbGUuY29tIiwic3ViIjoidXNlci0xMjM0NSIsImF1ZCI6ImNsaWVudC1hcHAiLCJleHAiOjQxMDI0NDQ4MDAsImlhdCI6MTcwMDAwMDAwMCwibm9uY2UiOiJub25jZS1maXh0dXJlLTAwMSIsImVtYWlsIjoiYWRhQGV4YW1wbGUuY29tIiwiZW1haWxfdmVyaWZpZWQiOnRydWUsIm5hbWUiOiJBZGEgTG92ZWxhY2UiLCJuaWNrbmFtZSI6ImFkYSIsImdpdmVuX25hbWUiOiJBZGEiLCJmYW1pbHlfbmFtZSI6IkxvdmVsYWNlIiwiaWRwIjoiY29ycG9yYXRlLXNzbyIsInJvbGUiOiJhZG1pbiIsImdyb3VwcyI6WyJlbmdpbmVlcmluZyIsInNlY3VyaXR5Il19.5oQ6XkRz2SNg2eOL6UHridE_ZcMPx6kgTjaJx4I-K-M",
+      "public_key_pem": "-----BEGIN PUBLIC KEY-----\nMIIBIjANBgkqhkiG9w0BAQEFAAOCAQ8AMIIBCgKCAQEArrrONlM/rWTLQUIGFS3/\nBtTxHjmsJEztR/H5Cz8fI7y/UsAmq4TKavza45AVo6AmzEoVhilx4WnO2uW64pa4\nvblTZU9nR8lLnklXcolISVq5yVgu5OpIMUiLE2CqooeTeGvjamekak+QnxmYBHjD\nZQ2IWalMmnHHGvZgOC2YNqmSmhuMXwXOF1AhSHh9/rsWhIZoLXUbaHZ9NRYc/EbN\nzPiJ5dxQ05oriTaVYZdF6CXWVMwUBggftu1stVSS6qjGTV6RWeiVSlZaWZSsmE6N\n/MtWOFE28hwSciAWmz1XDKiTncjfmSfVqlDgpCjK7IbOt4HvSJC/R6ilK2dMP2z7\nuQIDAQAB\n-----END PUBLIC KEY-----\n",
+      "jwks": null,
+      "expected_nonce": "nonce-fixture-001",
+      "allowed_algs": [
+        "RS256"
+      ]
+    },
+    {
+      "id": "jwt-valid-rs256-jwks",
+      "fn": "verify_jwt",
+      "token": "eyJhbGciOiJSUzI1NiIsInR5cCI6IkpXVCIsImtpZCI6InJzYS10ZXN0LTEifQ.eyJpc3MiOiJodHRwczpcL1wvaWRwLmV4YW1wbGUuY29tIiwic3ViIjoidXNlci0xMjM0NSIsImF1ZCI6ImNsaWVudC1hcHAiLCJleHAiOjQxMDI0NDQ4MDAsImlhdCI6MTcwMDAwMDAwMCwibm9uY2UiOiJub25jZS1maXh0dXJlLTAwMSIsImVtYWlsIjoiYWRhQGV4YW1wbGUuY29tIiwiZW1haWxfdmVyaWZpZWQiOnRydWUsIm5hbWUiOiJBZGEgTG92ZWxhY2UiLCJuaWNrbmFtZSI6ImFkYSIsImdpdmVuX25hbWUiOiJBZGEiLCJmYW1pbHlfbmFtZSI6IkxvdmVsYWNlIiwiaWRwIjoiY29ycG9yYXRlLXNzbyIsInJvbGUiOiJhZG1pbiIsImdyb3VwcyI6WyJlbmdpbmVlcmluZyIsInNlY3VyaXR5Il19.anZ-q_vJppt_GZL5CToMXmPM-7NEI3ufG3isBlRYBxCw9Mzo6n91DZfix-wwNnGbp39g-zVNbPe9FbsYOnoMzSUyrdd9KUDsICSS55Sniy8d5TKVcj310BtVMQCuKiUEfHM3CftkWvLIlvluB_44UBjVyLiRwgHGTIj0lwJ8KG5O8sG0cczXhu5Zw3LVrEItPmO1qZ8O557fxYrR9x_wUrgQRuCSm-ZT0gWANZ9BoSvwDLAB_2BdC3T-D0wANbqOqdgAjQT-yhaUh8sNxu5zOAm640tXW7pdCi7QUbHRfTHuXRiJ2vFaIBjMRzXMZ5GAfg0THvFs-Pzx8Q_vlGl8_w",
+      "public_key_pem": null,
+      "jwks": {
+        "keys": [
+          {
+            "kty": "RSA",
+            "kid": "rsa-test-1",
+            "use": "sig",
+            "alg": "RS256",
+            "n": "rrrONlM_rWTLQUIGFS3_BtTxHjmsJEztR_H5Cz8fI7y_UsAmq4TKavza45AVo6AmzEoVhilx4WnO2uW64pa4vblTZU9nR8lLnklXcolISVq5yVgu5OpIMUiLE2CqooeTeGvjamekak-QnxmYBHjDZQ2IWalMmnHHGvZgOC2YNqmSmhuMXwXOF1AhSHh9_rsWhIZoLXUbaHZ9NRYc_EbNzPiJ5dxQ05oriTaVYZdF6CXWVMwUBggftu1stVSS6qjGTV6RWeiVSlZaWZSsmE6N_MtWOFE28hwSciAWmz1XDKiTncjfmSfVqlDgpCjK7IbOt4HvSJC_R6ilK2dMP2z7uQ",
+            "e": "AQAB"
+          },
+          {
+            "kty": "EC",
+            "crv": "P-256",
+            "kid": "ec-test-1",
+            "use": "sig",
+            "alg": "ES256",
+            "x": "8WnFjk_RIvPFKcSl1Uh7lZinDOqi1fURX886OsnMD9w",
+            "y": "xcHuLa_56Lpc-BIIZBzxMJP0RWb8kjeYUyeGMQO_M8k"
+          }
+        ]
+      },
+      "expected_nonce": "nonce-fixture-001",
+      "allowed_algs": [
+        "RS256"
+      ]
+    },
+    {
+      "id": "jwt-valid-es256-jwks",
+      "fn": "verify_jwt",
+      "token": "eyJhbGciOiJFUzI1NiIsInR5cCI6IkpXVCIsImtpZCI6ImVjLXRlc3QtMSJ9.eyJpc3MiOiJodHRwczpcL1wvaWRwLmV4YW1wbGUuY29tIiwic3ViIjoidXNlci0xMjM0NSIsImF1ZCI6ImNsaWVudC1hcHAiLCJleHAiOjQxMDI0NDQ4MDAsImlhdCI6MTcwMDAwMDAwMCwibm9uY2UiOiJub25jZS1maXh0dXJlLTAwMSIsImVtYWlsIjoiYWRhQGV4YW1wbGUuY29tIiwiZW1haWxfdmVyaWZpZWQiOnRydWUsIm5hbWUiOiJBZGEgTG92ZWxhY2UiLCJuaWNrbmFtZSI6ImFkYSIsImdpdmVuX25hbWUiOiJBZGEiLCJmYW1pbHlfbmFtZSI6IkxvdmVsYWNlIiwiaWRwIjoiY29ycG9yYXRlLXNzbyIsInJvbGUiOiJhZG1pbiIsImdyb3VwcyI6WyJlbmdpbmVlcmluZyIsInNlY3VyaXR5Il19.-N3Lpg8EeLfrvedfDJcP9piyP__75ElOIDPFZ5ZbzxWN_bxUybvJFZiIzLjm7V4KmK8Dv-2ChiLPch4Lr_aDsQ",
+      "public_key_pem": null,
+      "jwks": {
+        "keys": [
+          {
+            "kty": "RSA",
+            "kid": "rsa-test-1",
+            "use": "sig",
+            "alg": "RS256",
+            "n": "rrrONlM_rWTLQUIGFS3_BtTxHjmsJEztR_H5Cz8fI7y_UsAmq4TKavza45AVo6AmzEoVhilx4WnO2uW64pa4vblTZU9nR8lLnklXcolISVq5yVgu5OpIMUiLE2CqooeTeGvjamekak-QnxmYBHjDZQ2IWalMmnHHGvZgOC2YNqmSmhuMXwXOF1AhSHh9_rsWhIZoLXUbaHZ9NRYc_EbNzPiJ5dxQ05oriTaVYZdF6CXWVMwUBggftu1stVSS6qjGTV6RWeiVSlZaWZSsmE6N_MtWOFE28hwSciAWmz1XDKiTncjfmSfVqlDgpCjK7IbOt4HvSJC_R6ilK2dMP2z7uQ",
+            "e": "AQAB"
+          },
+          {
+            "kty": "EC",
+            "crv": "P-256",
+            "kid": "ec-test-1",
+            "use": "sig",
+            "alg": "ES256",
+            "x": "8WnFjk_RIvPFKcSl1Uh7lZinDOqi1fURX886OsnMD9w",
+            "y": "xcHuLa_56Lpc-BIIZBzxMJP0RWb8kjeYUyeGMQO_M8k"
+          }
+        ]
+      },
+      "expected_nonce": "nonce-fixture-001",
+      "allowed_algs": [
+        "ES256"
+      ]
+    },
+    {
+      "id": "jwt-unknown-kid-jwks",
+      "fn": "verify_jwt",
+      "token": "eyJhbGciOiJSUzI1NiIsInR5cCI6IkpXVCIsImtpZCI6InVua25vd24ta2lkLTk5In0.eyJpc3MiOiJodHRwczpcL1wvaWRwLmV4YW1wbGUuY29tIiwic3ViIjoidXNlci0xMjM0NSIsImF1ZCI6ImNsaWVudC1hcHAiLCJleHAiOjQxMDI0NDQ4MDAsImlhdCI6MTcwMDAwMDAwMCwibm9uY2UiOiJub25jZS1maXh0dXJlLTAwMSIsImVtYWlsIjoiYWRhQGV4YW1wbGUuY29tIiwiZW1haWxfdmVyaWZpZWQiOnRydWUsIm5hbWUiOiJBZGEgTG92ZWxhY2UiLCJuaWNrbmFtZSI6ImFkYSIsImdpdmVuX25hbWUiOiJBZGEiLCJmYW1pbHlfbmFtZSI6IkxvdmVsYWNlIiwiaWRwIjoiY29ycG9yYXRlLXNzbyIsInJvbGUiOiJhZG1pbiIsImdyb3VwcyI6WyJlbmdpbmVlcmluZyIsInNlY3VyaXR5Il19.Nd3g_9nLnrXb7gRjyG6HOyiHpSC72vZn47ekdTcJptn76tQS8Vxj58EMBlm9tCooscqf11HGSqZXB1lTyOooCxc0ycBKhzkfet3gmd7wU9fffPa-N5-FokehdvFJnoiFZlTkBmnS5o2gR32NFYKyQYTZumIoXIzwLmc7hbbfXOPZk30ISBk-De0611-JCjowuYWRaseykj0a0FmfSUgtOL3ssyZ3jKMsst_0VGWahivYuBN7Xc-jFNrcM1IhgHufQY2Gh74tbYvrz1Fn9z3JQ5cNg3RCaQW6sJX7QuCFpqna6u3YDJoNnWlQUgjQyZgUpfZ-a6Znl2zMe2w5nNdYEQ",
+      "public_key_pem": null,
+      "jwks": {
+        "keys": [
+          {
+            "kty": "RSA",
+            "kid": "rsa-test-1",
+            "use": "sig",
+            "alg": "RS256",
+            "n": "rrrONlM_rWTLQUIGFS3_BtTxHjmsJEztR_H5Cz8fI7y_UsAmq4TKavza45AVo6AmzEoVhilx4WnO2uW64pa4vblTZU9nR8lLnklXcolISVq5yVgu5OpIMUiLE2CqooeTeGvjamekak-QnxmYBHjDZQ2IWalMmnHHGvZgOC2YNqmSmhuMXwXOF1AhSHh9_rsWhIZoLXUbaHZ9NRYc_EbNzPiJ5dxQ05oriTaVYZdF6CXWVMwUBggftu1stVSS6qjGTV6RWeiVSlZaWZSsmE6N_MtWOFE28hwSciAWmz1XDKiTncjfmSfVqlDgpCjK7IbOt4HvSJC_R6ilK2dMP2z7uQ",
+            "e": "AQAB"
+          },
+          {
+            "kty": "EC",
+            "crv": "P-256",
+            "kid": "ec-test-1",
+            "use": "sig",
+            "alg": "ES256",
+            "x": "8WnFjk_RIvPFKcSl1Uh7lZinDOqi1fURX886OsnMD9w",
+            "y": "xcHuLa_56Lpc-BIIZBzxMJP0RWb8kjeYUyeGMQO_M8k"
+          }
+        ]
+      },
+      "expected_nonce": "nonce-fixture-001",
+      "allowed_algs": [
+        "RS256"
+      ]
+    }
+  ]
+}

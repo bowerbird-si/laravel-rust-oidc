@@ -1,0 +1,32 @@
+{
+  "cases": [
+    {
+      "id": "discovery-full-document",
+      "fn": "discovery",
+      "base_url": "https://idp.example.com",
+      "status": 200,
+      "body": "{\"issuer\": \"https://idp.example.com\", \"authorization_endpoint\": \"https://idp.example.com/oauth2/authorize\", \"token_endpoint\": \"https://idp.example.com/oauth2/token\", \"userinfo_endpoint\": \"https://idp.example.com/oauth2/userinfo\", \"jwks_uri\": \"https://idp.example.com/.well-known/jwks.json\", \"end_session_endpoint\": \"https://idp.example.com/oauth2/logout\", \"id_token_signing_alg_values_supported\": [\"RS256\", \"ES256\"]}"
+    },
+    {
+      "id": "discovery-trailing-slash-subpath",
+      "fn": "discovery",
+      "base_url": "https://auth.example.com/application/linkace/",
+      "status": 200,
+      "body": "{\"issuer\": \"https://auth.example.com/application/linkace/\", \"authorization_endpoint\": \"https://auth.example.com/application/o/authorize/\", \"token_endpoint\": \"https://auth.example.com/application/o/token/\", \"userinfo_endpoint\": \"https://auth.example.com/application/o/userinfo/\", \"jwks_uri\": \"https://auth.example.com/application/o/linkace/jwks/\"}"
+    },
+    {
+      "id": "discovery-http-error",
+      "fn": "discovery",
+      "base_url": "https://idp.example.com",
+      "status": 500,
+      "body": "internal server error"
+    },
+    {
+      "id": "discovery-invalid-json",
+      "fn": "discovery",
+      "base_url": "https://idp.example.com",
+      "status": 200,
+      "body": "{not-valid-json"
+    }
+  ]
+}

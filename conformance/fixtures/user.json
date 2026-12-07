@@ -1,0 +1,136 @@
+{
+    "generated_by": {
+        "generator": "conformance/php/generate.php",
+        "php": "8.4.27",
+        "packages": {
+            "carbonphp/carbon-doctrine-types": "3.2.1",
+            "doctrine/inflector": "2.1.1",
+            "firebase/php-jwt": "v7.2.2",
+            "fruitcake/php-cors": "v1.4.0",
+            "guzzlehttp/guzzle": "8.6.4",
+            "guzzlehttp/promises": "3.2.0",
+            "guzzlehttp/psr7": "3.6.1",
+            "guzzlehttp/uri-template": "v2.0.1",
+            "illuminate/collections": "v13.45.0",
+            "illuminate/conditionable": "v13.45.0",
+            "illuminate/contracts": "v13.45.0",
+            "illuminate/filesystem": "v13.45.0",
+            "illuminate/http": "v13.45.0",
+            "illuminate/macroable": "v13.45.0",
+            "illuminate/reflection": "v13.45.0",
+            "illuminate/session": "v13.45.0",
+            "illuminate/support": "v13.45.0",
+            "kovah/laravel-socialite-oidc": "v0.8.0",
+            "laravel/socialite": "v5.33.0",
+            "league/oauth1-client": "v1.12.0",
+            "nesbot/carbon": "3.15.2",
+            "paragonie/constant_time_encoding": "v3.1.5",
+            "phpseclib/phpseclib": "4.0.4",
+            "psr/clock": "1.0.0",
+            "psr/container": "2.0.2",
+            "psr/event-dispatcher": "1.0.0",
+            "psr/http-client": "1.0.3",
+            "psr/http-factory": "1.1.0",
+            "psr/http-message": "2.0",
+            "psr/log": "3.0.2",
+            "psr/simple-cache": "3.0.0",
+            "socialiteproviders/manager": "4.10.0",
+            "symfony/clock": "v8.2.0",
+            "symfony/deprecation-contracts": "v3.8.1",
+            "symfony/error-handler": "v8.2.0",
+            "symfony/event-dispatcher": "v8.2.0",
+            "symfony/event-dispatcher-contracts": "v3.8.1",
+            "symfony/finder": "v8.2.0",
+            "symfony/http-foundation": "v8.2.0",
+            "symfony/http-kernel": "v8.2.0",
+            "symfony/mime": "v8.2.0",
+            "symfony/polyfill-ctype": "v1.37.0",
+            "symfony/polyfill-deepclone": "v1.44.1",
+            "symfony/polyfill-intl-idn": "v1.43.0",
+            "symfony/polyfill-intl-normalizer": "v1.43.0",
+            "symfony/polyfill-mbstring": "v1.44.1",
+            "symfony/polyfill-php80": "v1.43.0",
+            "symfony/polyfill-php82": "v1.43.0",
+            "symfony/polyfill-php84": "v1.43.0",
+            "symfony/polyfill-php85": "v1.44.0",
+            "symfony/polyfill-php86": "v1.44.1",
+            "symfony/polyfill-time": "v1.42.0",
+            "symfony/translation": "v8.2.0",
+            "symfony/translation-contracts": "v3.8.1",
+            "symfony/var-dumper": "v8.2.0",
+            "voku/portable-ascii": "2.1.1"
+        }
+    },
+    "group": "user",
+    "cases": [
+        {
+            "id": "map-user-full-claims",
+            "out": {
+                "id": "user-12345",
+                "email": "ada@example.com",
+                "name": "Ada Lovelace",
+                "nickname": "ada",
+                "given_name": "Ada",
+                "family_name": "Lovelace",
+                "idp": "corporate-sso",
+                "role": "admin",
+                "groups": [
+                    "engineering",
+                    "security"
+                ]
+            }
+        },
+        {
+            "id": "map-user-minimal-claims",
+            "out": {
+                "id": "user-minimal-1",
+                "email": "min@example.com",
+                "name": null,
+                "nickname": null,
+                "given_name": null,
+                "family_name": null,
+                "idp": null,
+                "role": null,
+                "groups": null
+            }
+        },
+        {
+            "id": "callback-full-verified-flow",
+            "out": {
+                "ok": true,
+                "id": "user-12345",
+                "email": "ada@example.com",
+                "name": "Ada Lovelace",
+                "token": "acc-tok-001",
+                "refresh_token": "ref-tok-001",
+                "expires_in": 3600
+            }
+        },
+        {
+            "id": "callback-userinfo-fallback-for-missing-email",
+            "out": {
+                "ok": true,
+                "id": "user-12345",
+                "email": "userinfo-ada@example.com",
+                "name": "Ada Lovelace",
+                "token": "acc-tok-002",
+                "refresh_token": null,
+                "expires_in": 1800
+            }
+        },
+        {
+            "id": "callback-empty-email-rejected",
+            "out": {
+                "ok": false,
+                "exception": "SocialiteProviders\\OIDC\\EmptyEmailException"
+            }
+        },
+        {
+            "id": "callback-invalid-state-rejected",
+            "out": {
+                "ok": false,
+                "exception": "SocialiteProviders\\OIDC\\InvalidStateException"
+            }
+        }
+    ]
+}

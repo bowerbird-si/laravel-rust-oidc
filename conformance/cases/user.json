@@ -1,0 +1,93 @@
+{
+  "cases": [
+    {
+      "id": "map-user-full-claims",
+      "fn": "map_user",
+      "claims": {
+        "sub": "user-12345",
+        "email": "ada@example.com",
+        "name": "Ada Lovelace",
+        "nickname": "ada",
+        "given_name": "Ada",
+        "family_name": "Lovelace",
+        "idp": "corporate-sso",
+        "role": "admin",
+        "groups": [
+          "engineering",
+          "security"
+        ],
+        "locale": "en-GB",
+        "email_verified": true
+      }
+    },
+    {
+      "id": "map-user-minimal-claims",
+      "fn": "map_user",
+      "claims": {
+        "sub": "user-minimal-1",
+        "email": "min@example.com"
+      }
+    },
+    {
+      "id": "callback-full-verified-flow",
+      "fn": "callback_flow",
+      "public_key_pem": "-----BEGIN PUBLIC KEY-----\nMIIBIjANBgkqhkiG9w0BAQEFAAOCAQ8AMIIBCgKCAQEArrrONlM/rWTLQUIGFS3/\nBtTxHjmsJEztR/H5Cz8fI7y/UsAmq4TKavza45AVo6AmzEoVhilx4WnO2uW64pa4\nvblTZU9nR8lLnklXcolISVq5yVgu5OpIMUiLE2CqooeTeGvjamekak+QnxmYBHjD\nZQ2IWalMmnHHGvZgOC2YNqmSmhuMXwXOF1AhSHh9/rsWhIZoLXUbaHZ9NRYc/EbN\nzPiJ5dxQ05oriTaVYZdF6CXWVMwUBggftu1stVSS6qjGTV6RWeiVSlZaWZSsmE6N\n/MtWOFE28hwSciAWmz1XDKiTncjfmSfVqlDgpCjK7IbOt4HvSJC/R6ilK2dMP2z7\nuQIDAQAB\n-----END PUBLIC KEY-----\n",
+      "id_token": "eyJhbGciOiJSUzI1NiIsInR5cCI6IkpXVCIsImtpZCI6InJzYS10ZXN0LTEifQ.eyJpc3MiOiJodHRwczpcL1wvaWRwLmV4YW1wbGUuY29tIiwic3ViIjoidXNlci0xMjM0NSIsImF1ZCI6ImNsaWVudC1hcHAiLCJleHAiOjQxMDI0NDQ4MDAsImlhdCI6MTcwMDAwMDAwMCwibm9uY2UiOiJub25jZS1maXh0dXJlLTAwMSIsImVtYWlsIjoiYWRhQGV4YW1wbGUuY29tIiwiZW1haWxfdmVyaWZpZWQiOnRydWUsIm5hbWUiOiJBZGEgTG92ZWxhY2UiLCJuaWNrbmFtZSI6ImFkYSIsImdpdmVuX25hbWUiOiJBZGEiLCJmYW1pbHlfbmFtZSI6IkxvdmVsYWNlIiwiaWRwIjoiY29ycG9yYXRlLXNzbyIsInJvbGUiOiJhZG1pbiIsImdyb3VwcyI6WyJlbmdpbmVlcmluZyIsInNlY3VyaXR5Il19.anZ-q_vJppt_GZL5CToMXmPM-7NEI3ufG3isBlRYBxCw9Mzo6n91DZfix-wwNnGbp39g-zVNbPe9FbsYOnoMzSUyrdd9KUDsICSS55Sniy8d5TKVcj310BtVMQCuKiUEfHM3CftkWvLIlvluB_44UBjVyLiRwgHGTIj0lwJ8KG5O8sG0cczXhu5Zw3LVrEItPmO1qZ8O557fxYrR9x_wUrgQRuCSm-ZT0gWANZ9BoSvwDLAB_2BdC3T-D0wANbqOqdgAjQT-yhaUh8sNxu5zOAm640tXW7pdCi7QUbHRfTHuXRiJ2vFaIBjMRzXMZ5GAfg0THvFs-Pzx8Q_vlGl8_w",
+      "access_token": "acc-tok-001",
+      "refresh_token": "ref-tok-001",
+      "expires_in": 3600,
+      "saved_state": "state-cb-001",
+      "returned_state": "state-cb-001",
+      "saved_nonce": "nonce-fixture-001",
+      "userinfo_response": null
+    },
+    {
+      "id": "callback-userinfo-fallback-for-missing-email",
+      "fn": "callback_flow",
+      "public_key_pem": "-----BEGIN PUBLIC KEY-----\nMIIBIjANBgkqhkiG9w0BAQEFAAOCAQ8AMIIBCgKCAQEArrrONlM/rWTLQUIGFS3/\nBtTxHjmsJEztR/H5Cz8fI7y/UsAmq4TKavza45AVo6AmzEoVhilx4WnO2uW64pa4\nvblTZU9nR8lLnklXcolISVq5yVgu5OpIMUiLE2CqooeTeGvjamekak+QnxmYBHjD\nZQ2IWalMmnHHGvZgOC2YNqmSmhuMXwXOF1AhSHh9/rsWhIZoLXUbaHZ9NRYc/EbN\nzPiJ5dxQ05oriTaVYZdF6CXWVMwUBggftu1stVSS6qjGTV6RWeiVSlZaWZSsmE6N\n/MtWOFE28hwSciAWmz1XDKiTncjfmSfVqlDgpCjK7IbOt4HvSJC/R6ilK2dMP2z7\nuQIDAQAB\n-----END PUBLIC KEY-----\n",
+      "id_token": "eyJhbGciOiJSUzI1NiIsInR5cCI6IkpXVCIsImtpZCI6InJzYS10ZXN0LTEifQ.eyJpc3MiOiJodHRwczpcL1wvaWRwLmV4YW1wbGUuY29tIiwic3ViIjoidXNlci0xMjM0NSIsImF1ZCI6ImNsaWVudC1hcHAiLCJleHAiOjQxMDI0NDQ4MDAsImlhdCI6MTcwMDAwMDAwMCwibm9uY2UiOiJub25jZS1maXh0dXJlLTAwMSIsIm5hbWUiOiJBZGEgTG92ZWxhY2UiLCJuaWNrbmFtZSI6ImFkYSIsImdpdmVuX25hbWUiOiJBZGEiLCJmYW1pbHlfbmFtZSI6IkxvdmVsYWNlIiwiaWRwIjoiY29ycG9yYXRlLXNzbyIsInJvbGUiOiJhZG1pbiIsImdyb3VwcyI6WyJlbmdpbmVlcmluZyIsInNlY3VyaXR5Il19.P2bkV24J-QrMCyGw4fkuKFk3Ys3YG4TNgkr_ZLMa9xX_riTEpw2akIgycL1tb-T3wscs0y1nz9v15Qrfz3JfRA_XX9rbOyHwI7lOQgxRYikC4M7pUsiLo8QW2PN_k3OHbDn3iPw44Af8yEFlrAyL3Kw4RLI_IOaLM7COEDDWiACgAFJGP0dvDqCnceOGn_VAGHm_IgVUdhn9F6nJV5y21WBJCnrTnIGMp1W2gGFersEKYUC9c_8pyeB7aJgV0ZPDS6lnw4-Nc48ASubOQn2eefjsCHx_YW0rygGm95VKECBpgt5IsEaF3udq947tmE2gunPFO3c2xhRb3eXZcHTXSw",
+      "access_token": "acc-tok-002",
+      "refresh_token": null,
+      "expires_in": 1800,
+      "saved_state": "state-cb-002",
+      "returned_state": "state-cb-002",
+      "saved_nonce": "nonce-fixture-001",
+      "userinfo_response": {
+        "sub": "user-12345",
+        "email": "userinfo-ada@example.com",
+        "name": "Ada Lovelace",
+        "given_name": "Ada",
+        "family_name": "Lovelace"
+      }
+    },
+    {
+      "id": "callback-empty-email-rejected",
+      "fn": "callback_flow",
+      "public_key_pem": "-----BEGIN PUBLIC KEY-----\nMIIBIjANBgkqhkiG9w0BAQEFAAOCAQ8AMIIBCgKCAQEArrrONlM/rWTLQUIGFS3/\nBtTxHjmsJEztR/H5Cz8fI7y/UsAmq4TKavza45AVo6AmzEoVhilx4WnO2uW64pa4\nvblTZU9nR8lLnklXcolISVq5yVgu5OpIMUiLE2CqooeTeGvjamekak+QnxmYBHjD\nZQ2IWalMmnHHGvZgOC2YNqmSmhuMXwXOF1AhSHh9/rsWhIZoLXUbaHZ9NRYc/EbN\nzPiJ5dxQ05oriTaVYZdF6CXWVMwUBggftu1stVSS6qjGTV6RWeiVSlZaWZSsmE6N\n/MtWOFE28hwSciAWmz1XDKiTncjfmSfVqlDgpCjK7IbOt4HvSJC/R6ilK2dMP2z7\nuQIDAQAB\n-----END PUBLIC KEY-----\n",
+      "id_token": "eyJhbGciOiJSUzI1NiIsInR5cCI6IkpXVCIsImtpZCI6InJzYS10ZXN0LTEifQ.eyJpc3MiOiJodHRwczpcL1wvaWRwLmV4YW1wbGUuY29tIiwic3ViIjoidXNlci0xMjM0NSIsImF1ZCI6ImNsaWVudC1hcHAiLCJleHAiOjQxMDI0NDQ4MDAsImlhdCI6MTcwMDAwMDAwMCwibm9uY2UiOiJub25jZS1maXh0dXJlLTAwMSIsIm5hbWUiOiJBZGEgTG92ZWxhY2UiLCJuaWNrbmFtZSI6ImFkYSIsImdpdmVuX25hbWUiOiJBZGEiLCJmYW1pbHlfbmFtZSI6IkxvdmVsYWNlIiwiaWRwIjoiY29ycG9yYXRlLXNzbyIsInJvbGUiOiJhZG1pbiIsImdyb3VwcyI6WyJlbmdpbmVlcmluZyIsInNlY3VyaXR5Il19.P2bkV24J-QrMCyGw4fkuKFk3Ys3YG4TNgkr_ZLMa9xX_riTEpw2akIgycL1tb-T3wscs0y1nz9v15Qrfz3JfRA_XX9rbOyHwI7lOQgxRYikC4M7pUsiLo8QW2PN_k3OHbDn3iPw44Af8yEFlrAyL3Kw4RLI_IOaLM7COEDDWiACgAFJGP0dvDqCnceOGn_VAGHm_IgVUdhn9F6nJV5y21WBJCnrTnIGMp1W2gGFersEKYUC9c_8pyeB7aJgV0ZPDS6lnw4-Nc48ASubOQn2eefjsCHx_YW0rygGm95VKECBpgt5IsEaF3udq947tmE2gunPFO3c2xhRb3eXZcHTXSw",
+      "access_token": "acc-tok-003",
+      "refresh_token": null,
+      "expires_in": 1800,
+      "saved_state": "state-cb-003",
+      "returned_state": "state-cb-003",
+      "saved_nonce": "nonce-fixture-001",
+      "userinfo_response": {
+        "sub": "user-12345",
+        "name": "No Email User"
+      }
+    },
+    {
+      "id": "callback-invalid-state-rejected",
+      "fn": "callback_flow",
+      "public_key_pem": "-----BEGIN PUBLIC KEY-----\nMIIBIjANBgkqhkiG9w0BAQEFAAOCAQ8AMIIBCgKCAQEArrrONlM/rWTLQUIGFS3/\nBtTxHjmsJEztR/H5Cz8fI7y/UsAmq4TKavza45AVo6AmzEoVhilx4WnO2uW64pa4\nvblTZU9nR8lLnklXcolISVq5yVgu5OpIMUiLE2CqooeTeGvjamekak+QnxmYBHjD\nZQ2IWalMmnHHGvZgOC2YNqmSmhuMXwXOF1AhSHh9/rsWhIZoLXUbaHZ9NRYc/EbN\nzPiJ5dxQ05oriTaVYZdF6CXWVMwUBggftu1stVSS6qjGTV6RWeiVSlZaWZSsmE6N\n/MtWOFE28hwSciAWmz1XDKiTncjfmSfVqlDgpCjK7IbOt4HvSJC/R6ilK2dMP2z7\nuQIDAQAB\n-----END PUBLIC KEY-----\n",
+      "id_token": "eyJhbGciOiJSUzI1NiIsInR5cCI6IkpXVCIsImtpZCI6InJzYS10ZXN0LTEifQ.eyJpc3MiOiJodHRwczpcL1wvaWRwLmV4YW1wbGUuY29tIiwic3ViIjoidXNlci0xMjM0NSIsImF1ZCI6ImNsaWVudC1hcHAiLCJleHAiOjQxMDI0NDQ4MDAsImlhdCI6MTcwMDAwMDAwMCwibm9uY2UiOiJub25jZS1maXh0dXJlLTAwMSIsImVtYWlsIjoiYWRhQGV4YW1wbGUuY29tIiwiZW1haWxfdmVyaWZpZWQiOnRydWUsIm5hbWUiOiJBZGEgTG92ZWxhY2UiLCJuaWNrbmFtZSI6ImFkYSIsImdpdmVuX25hbWUiOiJBZGEiLCJmYW1pbHlfbmFtZSI6IkxvdmVsYWNlIiwiaWRwIjoiY29ycG9yYXRlLXNzbyIsInJvbGUiOiJhZG1pbiIsImdyb3VwcyI6WyJlbmdpbmVlcmluZyIsInNlY3VyaXR5Il19.anZ-q_vJppt_GZL5CToMXmPM-7NEI3ufG3isBlRYBxCw9Mzo6n91DZfix-wwNnGbp39g-zVNbPe9FbsYOnoMzSUyrdd9KUDsICSS55Sniy8d5TKVcj310BtVMQCuKiUEfHM3CftkWvLIlvluB_44UBjVyLiRwgHGTIj0lwJ8KG5O8sG0cczXhu5Zw3LVrEItPmO1qZ8O557fxYrR9x_wUrgQRuCSm-ZT0gWANZ9BoSvwDLAB_2BdC3T-D0wANbqOqdgAjQT-yhaUh8sNxu5zOAm640tXW7pdCi7QUbHRfTHuXRiJ2vFaIBjMRzXMZ5GAfg0THvFs-Pzx8Q_vlGl8_w",
+      "access_token": "acc-tok-004",
+      "refresh_token": null,
+      "expires_in": 1800,
+      "saved_state": "state-expected",
+      "returned_state": "state-tampered",
+      "saved_nonce": "nonce-fixture-001",
+      "userinfo_response": null
+    }
+  ]
+}

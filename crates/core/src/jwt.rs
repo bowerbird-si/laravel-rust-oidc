@@ -1,0 +1,569 @@
+//! Strict JWT header validation, signature verification, and OIDC ID token claim checking.
+
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
+
+use base64::Engine;
+use base64::engine::general_purpose::URL_SAFE_NO_PAD;
+use serde::{Deserialize, Serialize};
+use serde_json::{Map, Value};
+use subtle::ConstantTimeEq;
+
+use crate::algorithm::SigningAlgorithm;
+use crate::error::{OidcError, Result};
+use crate::jwk::VerificationKey;
+
+/// Default maximum serialized JWT size in bytes (64 KiB).
+pub const DEFAULT_MAX_TOKEN_BYTES: usize = 64 * 1024;
+
+/// Default allowed clock skew for `exp`, `nbf`, and `iat` checks (60 seconds).
+pub const DEFAULT_CLOCK_SKEW: Duration = Duration::from_secs(60);
+
+/// Default maximum age for `iat` claims (24 hours, matching BookStack `OidcIdToken`).
+pub const DEFAULT_MAX_IAT_AGE: Duration = Duration::from_secs(86_400);
+
+/// Parsed and validated JWS header.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct JwtHeader {
+    /// Verified pinned signing algorithm.
+    pub algorithm: SigningAlgorithm,
+    /// Optional Key ID (`kid`).
+    pub kid: Option<String>,
+    /// Optional token type (`typ`, for example `"JWT"`).
+    pub typ: Option<String>,
+}
+
+/// Audience claim representation (`aud` may be a single string or an array of strings per RFC 7519).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(untagged)]
+pub enum Audience {
+    /// Single audience string.
+    Single(String),
+    /// Multiple audience strings.
+    Multiple(Vec<String>),
+}
+
+impl Audience {
+    /// Returns all audience strings as a slice-like vector.
+    #[must_use]
+    pub fn as_vec(&self) -> Vec<&str> {
+        match self {
+            Self::Single(s) => vec![s.as_str()],
+            Self::Multiple(v) => v.iter().map(String::as_str).collect(),
+        }
+    }
+
+    /// Returns `true` if `client_id` is listed in the audience.
+    #[must_use]
+    pub fn contains(&self, client_id: &str) -> bool {
+        match self {
+            Self::Single(s) => s == client_id,
+            Self::Multiple(v) => v.iter().any(|item| item == client_id),
+        }
+    }
+
+    /// Returns the number of entries in the `aud` claim.
+    #[must_use]
+    pub fn len(&self) -> usize {
+        match self {
+            Self::Single(_) => 1,
+            Self::Multiple(v) => v.len(),
+        }
+    }
+
+    /// Returns `true` if the `aud` claim contains no entries.
+    #[must_use]
+    pub fn is_empty(&self) -> bool {
+        self.len() == 0
+    }
+}
+
+/// Validated OpenID Connect ID Token claims.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct IdTokenClaims {
+    /// Issuer Identifier (`iss`).
+    pub iss: String,
+    /// Subject Identifier (`sub`).
+    pub sub: String,
+    /// Audience (`aud`).
+    pub aud: Audience,
+    /// Authorized party (`azp`), required when `aud` contains multiple entries.
+    pub azp: Option<String>,
+    /// Expiration time (`exp`, Unix seconds).
+    pub exp: i64,
+    /// Issued-at time (`iat`, Unix seconds).
+    pub iat: Option<i64>,
+    /// Not-before time (`nbf`, Unix seconds).
+    pub nbf: Option<i64>,
+    /// Nonce value (`nonce`).
+    pub nonce: Option<String>,
+    /// Access token hash (`at_hash`).
+    pub at_hash: Option<String>,
+    /// Full JSON claims map from the verified JWT payload.
+    pub raw: Map<String, Value>,
+}
+
+/// Verified JWT containing both the validated header and validated ID token claims.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct VerifiedIdToken {
+    /// Validated JWS header.
+    pub header: JwtHeader,
+    /// Validated OIDC claims and raw payload object.
+    pub claims: IdTokenClaims,
+}
+
+/// Policy and contextual inputs for ID token verification.
+#[derive(Debug, Clone)]
+pub struct ValidationOptions {
+    /// Expected exact `iss` value.
+    pub issuer: String,
+    /// Expected `client_id` in `aud` (and `azp`).
+    pub client_id: String,
+    /// Explicitly pinned allowed asymmetric algorithms (default: `[SigningAlgorithm::Rs256]`).
+    pub allowed_algorithms: Vec<SigningAlgorithm>,
+    /// Expected session `nonce`, checked in constant time when `Some`.
+    pub expected_nonce: Option<String>,
+    /// Accompanying OAuth `access_token`, used to verify `at_hash` when present in the token.
+    pub access_token: Option<String>,
+    /// Allowed clock skew for `exp`, `nbf`, and `iat` (default: 60s).
+    pub clock_skew: Duration,
+    /// Require the `iat` claim to be present (default: `true`).
+    pub require_iat: bool,
+    /// Maximum accepted age of `iat` relative to `now` (default: 24h; `None` disables age check).
+    pub max_iat_age: Option<Duration>,
+    /// Require `aud` to contain exactly one entry (BookStack strictness; default: `false`,
+    /// which allows multiple audiences when `azp == client_id` per OIDC Core §3.1.3.7).
+    pub require_single_audience: bool,
+    /// Maximum allowed byte length of the compact JWS string (default: 64 KiB).
+    pub max_token_bytes: usize,
+    /// Optional explicit Unix timestamp in seconds for deterministic testing.
+    pub now_unix_secs: Option<i64>,
+}
+
+impl ValidationOptions {
+    /// Creates validation options with safe defaults (`RS256` pinned, 60s skew, 64 KiB cap).
+    #[must_use]
+    pub fn new(issuer: impl Into<String>, client_id: impl Into<String>) -> Self {
+        Self {
+            issuer: issuer.into(),
+            client_id: client_id.into(),
+            allowed_algorithms: SigningAlgorithm::default_allowed(),
+            expected_nonce: None,
+            access_token: None,
+            clock_skew: DEFAULT_CLOCK_SKEW,
+            require_iat: true,
+            max_iat_age: Some(DEFAULT_MAX_IAT_AGE),
+            require_single_audience: false,
+            max_token_bytes: DEFAULT_MAX_TOKEN_BYTES,
+            now_unix_secs: None,
+        }
+    }
+
+    fn current_unix_secs(&self) -> Result<i64> {
+        if let Some(now) = self.now_unix_secs {
+            return Ok(now);
+        }
+        let dur = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .map_err(|_| OidcError::InvalidClaims("system clock is before UNIX epoch".to_owned()))?;
+        i64::try_from(dur.as_secs())
+            .map_err(|_| OidcError::InvalidClaims("system clock timestamp overflow".to_owned()))
+    }
+}
+
+/// Verifies a compact JWS ID token against `keys` using pinned algorithms and full OIDC Core 1.0
+/// claim validation.
+///
+/// PHP equivalent: `Provider::verifyAndDecodeJWT()` in `kovah/laravel-socialite-oidc` and
+/// `OidcIdToken::validate()` in BookStack.
+pub fn verify_id_token(
+    token: &str,
+    keys: &[VerificationKey],
+    options: &ValidationOptions,
+) -> Result<VerifiedIdToken> {
+    let (header, raw_payload) =
+        verify_jws_signature(token, keys, &options.allowed_algorithms, options.max_token_bytes)?;
+
+    let claims = validate_id_token_claims(raw_payload, header.algorithm, options)?;
+    Ok(VerifiedIdToken { header, claims })
+}
+
+/// Verifies a signed JWT (such as a signed `application/jwt` UserInfo response) against `keys`
+/// using pinned algorithms and returns the validated header and payload JSON map.
+///
+/// BookStack equivalent: `OidcJwtWithClaims::validateCommonTokenDetails()`.
+pub fn verify_jws_signature(
+    token: &str,
+    keys: &[VerificationKey],
+    allowed_algorithms: &[SigningAlgorithm],
+    max_token_bytes: usize,
+) -> Result<(JwtHeader, Map<String, Value>)> {
+    if allowed_algorithms.is_empty() {
+        return Err(OidcError::Configuration(
+            "allowed_algorithms must not be empty".to_owned(),
+        ));
+    }
+
+    if token.len() > max_token_bytes {
+        return Err(OidcError::TokenTooLarge {
+            limit: max_token_bytes,
+        });
+    }
+
+    if token.bytes().any(|b| b.is_ascii_whitespace()) {
+        return Err(OidcError::InvalidToken(
+            "JWT must not contain whitespace".to_owned(),
+        ));
+    }
+
+    let mut parts = token.split('.');
+    let (Some(header_b64), Some(payload_b64), Some(sig_b64), None) =
+        (parts.next(), parts.next(), parts.next(), parts.next())
+    else {
+        return Err(OidcError::InvalidToken(
+            "JWT must consist of exactly three dot-separated segments".to_owned(),
+        ));
+    };
+
+    if header_b64.is_empty() || payload_b64.is_empty() || sig_b64.is_empty() {
+        return Err(OidcError::InvalidToken(
+            "JWT segments must not be empty".to_owned(),
+        ));
+    }
+
+    let header_bytes = URL_SAFE_NO_PAD
+        .decode(header_b64.as_bytes())
+        .map_err(|err| OidcError::InvalidToken(format!("invalid base64url in JWT header: {err}")))?;
+    let header_value: Value = serde_json::from_slice(&header_bytes)
+        .map_err(|err| OidcError::InvalidToken(format!("invalid JSON in JWT header: {err}")))?;
+    let header_obj = header_value
+        .as_object()
+        .ok_or_else(|| OidcError::InvalidToken("JWT header must be a JSON object".to_owned()))?;
+
+    // Reject embedded key header injection parameters unconditionally.
+    for forbidden in ["jwk", "jku", "x5u"] {
+        if header_obj.contains_key(forbidden) {
+            return Err(OidcError::DisallowedHeaderParameter(forbidden));
+        }
+    }
+
+    // Reject any critical header extensions (RFC 7515 §4.1.11).
+    if let Some(crit) = header_obj.get("crit") {
+        match crit.as_array() {
+            Some(items) if items.is_empty() => {
+                // RFC 7515 §4.1.11 forbids an empty `crit` array as well.
+                return Err(OidcError::UnsupportedCriticalHeader);
+            }
+            _ => return Err(OidcError::UnsupportedCriticalHeader),
+        }
+    }
+
+    // Strict algorithm pinning: parse header `alg` and look it up in `allowed_algorithms`.
+    let raw_alg = header_obj
+        .get("alg")
+        .and_then(Value::as_str)
+        .ok_or_else(|| OidcError::InvalidToken("JWT header is missing string `alg`".to_owned()))?;
+    let parsed_alg = SigningAlgorithm::parse_jws_alg(raw_alg)?;
+    let pinned_alg = allowed_algorithms
+        .iter()
+        .copied()
+        .find(|&allowed| allowed == parsed_alg)
+        .ok_or_else(|| OidcError::AlgorithmNotAllowed {
+            algorithm: parsed_alg.as_str().to_owned(),
+        })?;
+
+    let kid = match header_obj.get("kid") {
+        None | Some(Value::Null) => None,
+        Some(Value::String(s)) if !s.is_empty() => Some(s.clone()),
+        Some(_) => {
+            return Err(OidcError::InvalidToken(
+                "JWT header `kid` must be a non-empty string".to_owned(),
+            ));
+        }
+    };
+
+    let typ = match header_obj.get("typ") {
+        None | Some(Value::Null) => None,
+        Some(Value::String(s)) => Some(s.clone()),
+        Some(_) => {
+            return Err(OidcError::InvalidToken(
+                "JWT header `typ` must be a string".to_owned(),
+            ));
+        }
+    };
+
+    let signature_bytes = URL_SAFE_NO_PAD
+        .decode(sig_b64.as_bytes())
+        .map_err(|err| OidcError::InvalidToken(format!("invalid base64url in JWT signature: {err}")))?;
+
+    let signing_input = format!("{header_b64}.{payload_b64}");
+
+    // Select candidate verification keys.
+    let candidates: Vec<&VerificationKey> = if let Some(ref requested_kid) = kid {
+        let matched: Vec<&VerificationKey> = keys
+            .iter()
+            .filter(|k| k.kid() == Some(requested_kid.as_str()))
+            .collect();
+        if matched.is_empty() {
+            // If a single static key was configured with no `kid`, allow falling back to it;
+            // otherwise report UnknownKeyId so JWKS rotation can refresh once.
+            let unlabelled: Vec<&VerificationKey> = keys
+                .iter()
+                .filter(|k| k.kid().is_none() && k.is_compatible_with(pinned_alg))
+                .collect();
+            if unlabelled.is_empty() {
+                return Err(OidcError::UnknownKeyId(requested_kid.clone()));
+            }
+            unlabelled
+        } else {
+            matched
+        }
+    } else {
+        keys.iter().filter(|k| k.is_compatible_with(pinned_alg)).collect()
+    };
+
+    if candidates.is_empty() {
+        return Err(OidcError::InvalidSignature(format!(
+            "no verification key available for algorithm `{pinned_alg}`"
+        )));
+    }
+
+    let mut verified = false;
+    for key in candidates {
+        if key.is_compatible_with(pinned_alg)
+            && key
+                .verify(pinned_alg, signing_input.as_bytes(), &signature_bytes)
+                .is_ok()
+        {
+            verified = true;
+            break;
+        }
+    }
+
+    if !verified {
+        return Err(OidcError::InvalidSignature(
+            "JWT signature did not match any eligible verification key".to_owned(),
+        ));
+    }
+
+    // Only parse the payload AFTER cryptographic signature verification succeeds.
+    let payload_bytes = URL_SAFE_NO_PAD
+        .decode(payload_b64.as_bytes())
+        .map_err(|err| OidcError::InvalidToken(format!("invalid base64url in JWT payload: {err}")))?;
+    let payload_value: Value = serde_json::from_slice(&payload_bytes)
+        .map_err(|err| OidcError::InvalidToken(format!("invalid JSON in JWT payload: {err}")))?;
+    let payload_obj = payload_value
+        .as_object()
+        .cloned()
+        .ok_or_else(|| OidcError::InvalidToken("JWT payload must be a JSON object".to_owned()))?;
+
+    Ok((
+        JwtHeader {
+            algorithm: pinned_alg,
+            kid,
+            typ,
+        },
+        payload_obj,
+    ))
+}
+
+fn validate_id_token_claims(
+    raw: Map<String, Value>,
+    algorithm: SigningAlgorithm,
+    options: &ValidationOptions,
+) -> Result<IdTokenClaims> {
+    let now = options.current_unix_secs()?;
+    let skew = i64::try_from(options.clock_skew.as_secs()).unwrap_or(60);
+
+    // 1. iss exact match (OIDC Core §3.1.3.7 #2)
+    let iss = raw
+        .get("iss")
+        .and_then(Value::as_str)
+        .ok_or_else(|| OidcError::InvalidClaims("missing string `iss` claim".to_owned()))?;
+    if iss != options.issuer {
+        return Err(OidcError::InvalidClaims(format!(
+            "issuer mismatch: expected `{}`, got `{iss}`",
+            options.issuer
+        )));
+    }
+
+    // 2. sub non-empty string
+    let sub = raw
+        .get("sub")
+        .and_then(Value::as_str)
+        .filter(|s| !s.is_empty())
+        .ok_or_else(|| OidcError::InvalidClaims("missing or empty `sub` claim".to_owned()))?;
+
+    // 3. aud contains client_id + azp rules (OIDC Core §3.1.3.7 #3-5)
+    let aud_val = raw
+        .get("aud")
+        .ok_or_else(|| OidcError::InvalidClaims("missing `aud` claim".to_owned()))?;
+    let aud: Audience = serde_json::from_value(aud_val.clone()).map_err(|_| {
+        OidcError::InvalidClaims("`aud` claim must be a string or array of strings".to_owned())
+    })?;
+    if aud.is_empty() || !aud.contains(&options.client_id) {
+        return Err(OidcError::InvalidClaims(
+            "`aud` claim does not contain expected `client_id`".to_owned(),
+        ));
+    }
+    if options.require_single_audience && aud.len() != 1 {
+        return Err(OidcError::InvalidClaims(format!(
+            "`aud` claim contains {} entries, expected exactly 1",
+            aud.len()
+        )));
+    }
+
+    let azp = match raw.get("azp") {
+        None | Some(Value::Null) => None,
+        Some(Value::String(s)) => Some(s.clone()),
+        Some(_) => {
+            return Err(OidcError::InvalidClaims(
+                "`azp` claim must be a string".to_owned(),
+            ));
+        }
+    };
+
+    if aud.len() > 1 {
+        match azp.as_deref() {
+            Some(azp_val) if azp_val == options.client_id => {}
+            _ => {
+                return Err(OidcError::InvalidClaims(
+                    "multi-audience ID token must have `azp` equal to `client_id`".to_owned(),
+                ));
+            }
+        }
+    } else if let Some(ref azp_val) = azp
+        && azp_val != &options.client_id
+    {
+        return Err(OidcError::InvalidClaims(
+            "`azp` claim does not match expected `client_id`".to_owned(),
+        ));
+    }
+
+    // 4. exp required (OIDC Core §3.1.3.7 #9)
+    let exp = extract_timestamp(&raw, "exp")?
+        .ok_or_else(|| OidcError::InvalidClaims("missing `exp` claim".to_owned()))?;
+    if now >= exp.saturating_add(skew) {
+        return Err(OidcError::TokenExpired);
+    }
+
+    // 5. nbf optional (RFC 7519 §4.1.5)
+    let nbf = extract_timestamp(&raw, "nbf")?;
+    if let Some(nbf_ts) = nbf
+        && now.saturating_add(skew) < nbf_ts
+    {
+        return Err(OidcError::TokenNotYetValid);
+    }
+
+    // 6. iat freshness (OIDC Core §3.1.3.7 #10)
+    let iat = extract_timestamp(&raw, "iat")?;
+    if options.require_iat && iat.is_none() {
+        return Err(OidcError::InvalidIssuedAt("missing `iat` claim".to_owned()));
+    }
+    if let Some(iat_ts) = iat {
+        if iat_ts > now.saturating_add(skew) {
+            return Err(OidcError::InvalidIssuedAt(
+                "`iat` claim is in the future".to_owned(),
+            ));
+        }
+        if let Some(max_age) = options.max_iat_age {
+            let max_age_secs = i64::try_from(max_age.as_secs()).unwrap_or(86_400);
+            if iat_ts < now.saturating_sub(max_age_secs) {
+                return Err(OidcError::InvalidIssuedAt(
+                    "`iat` claim is older than the allowed maximum age".to_owned(),
+                ));
+            }
+        }
+    }
+
+    // 7. nonce constant-time verification (OIDC Core §3.1.3.7 #11)
+    let nonce = match raw.get("nonce") {
+        None | Some(Value::Null) => None,
+        Some(Value::String(s)) => Some(s.clone()),
+        Some(_) => return Err(OidcError::InvalidNonce),
+    };
+    if let Some(ref expected_nonce) = options.expected_nonce {
+        let Some(ref actual_nonce) = nonce else {
+            return Err(OidcError::InvalidNonce);
+        };
+        if expected_nonce.is_empty()
+            || actual_nonce.is_empty()
+            || expected_nonce.len() != actual_nonce.len()
+            || !bool::from(expected_nonce.as_bytes().ct_eq(actual_nonce.as_bytes()))
+        {
+            return Err(OidcError::InvalidNonce);
+        }
+    }
+
+    // 8. at_hash verification when both `at_hash` and `access_token` are present (OIDC Core §3.1.3.6)
+    let at_hash = match raw.get("at_hash") {
+        None | Some(Value::Null) => None,
+        Some(Value::String(s)) => Some(s.clone()),
+        Some(_) => return Err(OidcError::InvalidAccessTokenHash),
+    };
+    if let (Some(expected_hash), Some(access_token)) = (at_hash.as_deref(), options.access_token.as_deref()) {
+        let computed = compute_at_hash(access_token, algorithm);
+        if computed.len() != expected_hash.len()
+            || !bool::from(computed.as_bytes().ct_eq(expected_hash.as_bytes()))
+        {
+            return Err(OidcError::InvalidAccessTokenHash);
+        }
+    }
+
+    Ok(IdTokenClaims {
+        iss: iss.to_owned(),
+        sub: sub.to_owned(),
+        aud,
+        azp,
+        exp,
+        iat,
+        nbf,
+        nonce,
+        at_hash,
+        raw,
+    })
+}
+
+fn extract_timestamp(raw: &Map<String, Value>, name: &str) -> Result<Option<i64>> {
+    match raw.get(name) {
+        None | Some(Value::Null) => Ok(None),
+        Some(Value::Number(num)) => {
+            if let Some(i) = num.as_i64() {
+                Ok(Some(i))
+            } else if let Some(f) = num.as_f64() {
+                if f.is_finite() && f >= i64::MIN as f64 && f <= i64::MAX as f64 {
+                    Ok(Some(f.trunc() as i64))
+                } else {
+                    Err(OidcError::InvalidClaims(format!(
+                        "`{name}` timestamp is out of range"
+                    )))
+                }
+            } else {
+                Err(OidcError::InvalidClaims(format!(
+                    "`{name}` claim must be numeric"
+                )))
+            }
+        }
+        Some(_) => Err(OidcError::InvalidClaims(format!(
+            "`{name}` claim must be numeric"
+        ))),
+    }
+}
+
+/// Computes the OIDC Core §3.1.3.6 `at_hash` value for `access_token` and `algorithm`.
+///
+/// Takes the left-most half of the hash of the ASCII `access_token` using the digest paired with
+/// `algorithm` (`SHA-256`, `SHA-384`, or `SHA-512`), then base64url-encodes without padding.
+///
+/// ```
+/// use laravel_rust_oidc_core::{SigningAlgorithm, jwt::compute_at_hash};
+///
+/// let hash = compute_at_hash("jHkWjgUXFm10", SigningAlgorithm::Rs256);
+/// assert!(!hash.is_empty());
+/// ```
+#[must_use]
+pub fn compute_at_hash(access_token: &str, algorithm: SigningAlgorithm) -> String {
+    let digest = ring::digest::digest(algorithm.digest_algorithm(), access_token.as_bytes());
+    let bytes = digest.as_ref();
+    let half = &bytes[..bytes.len() / 2];
+    URL_SAFE_NO_PAD.encode(half)
+}

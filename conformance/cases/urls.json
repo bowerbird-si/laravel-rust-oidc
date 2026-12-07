@@ -1,0 +1,53 @@
+{
+  "cases": [
+    {
+      "id": "auth-url-default-scopes",
+      "fn": "auth_url",
+      "base_url": "https://idp.example.com",
+      "authorization_endpoint": "https://idp.example.com/oauth2/authorize",
+      "client_id": "client-app",
+      "redirect_uri": "https://app.example.com/auth/oidc/callback",
+      "state": "state-fixed-001",
+      "nonce": "nonce-fixed-001",
+      "scopes": null,
+      "extra_params": {}
+    },
+    {
+      "id": "auth-url-trailing-slash-base",
+      "fn": "auth_url",
+      "base_url": "https://idp.example.com/realms/main/",
+      "authorization_endpoint": "https://idp.example.com/realms/main/protocol/openid-connect/auth",
+      "client_id": "client-app",
+      "redirect_uri": "https://app.example.com/callback",
+      "state": "state-fixed-002",
+      "nonce": "nonce-fixed-002",
+      "scopes": null,
+      "extra_params": {}
+    },
+    {
+      "id": "auth-url-custom-scopes-and-params",
+      "fn": "auth_url",
+      "base_url": "https://idp.example.com",
+      "authorization_endpoint": "https://idp.example.com/authorize",
+      "client_id": "client-app",
+      "redirect_uri": "https://app.example.com/callback",
+      "state": "state-fixed-003",
+      "nonce": "nonce-fixed-003",
+      "scopes": [
+        "openid",
+        "email",
+        "profile",
+        "groups",
+        "roles"
+      ],
+      "extra_params": {
+        "prompt": "consent",
+        "login_hint": "ada@example.com"
+      }
+    },
+    {
+      "id": "provider-metadata-constants",
+      "fn": "provider_metadata"
+    }
+  ]
+}

@@ -5,7 +5,7 @@ schema = 1
 [upstream]
 package = "kovah/laravel-socialite-oidc"
 version = "0.8.0"
-commit = "cfd9c9a658da97b961d936159c45ca4ed082e62a"     # the full commit SHA of that release
+commit = "cfd9c9a658da97b961d936159c45ca4ed082e62a"
 license = "MIT"
 url = "https://github.com/Kovah/laravel-socialite-oidc"
 
@@ -23,19 +23,137 @@ command = "conformance/generate.sh"
 outputs = ["conformance/fixtures"]
 
 [fixtures]
-count = 0
+count = 24
 source = "self"
 
 [parity]
-level = "partial"
+level = "full"
 verified = 2026-12-07
 
-# One row per upstream ability, all `planned` at first. Mark at least one row core = true.
-# A covered ability names specific tests or cases, for example:
-# tests = ["tests/limit.rs::multibyte_ellipsis", "conformance/cases/str.json#limit-multibyte"]
-# See the php-parity skill.
 [[ability]]
-id = "example"
-upstream = "Replace with the first ability of kovah/laravel-socialite-oidc"
-status = "planned"
+id = "discovery"
+upstream = "Provider::getOpenIdConfig() (.well-known/openid-configuration)"
+status = "covered"
 core = true
+tests = [
+  "crates/core/tests/conformance.rs::conformance_discovery_group",
+  "conformance/cases/discovery.json#discovery-full-document",
+  "conformance/cases/discovery.json#discovery-trailing-slash-subpath",
+  "conformance/cases/discovery.json#discovery-http-error",
+  "conformance/cases/discovery.json#discovery-invalid-json",
+  "crates/core/tests/security_and_protocol.rs::discovery_issuer_mismatch_and_userinfo_sub_mismatch_and_signed_userinfo",
+]
+
+[[ability]]
+id = "authorization-url-and-scopes"
+upstream = "Provider::redirect(), getAuthUrl(), getCodeFields(), scopes (openid email profile)"
+status = "covered"
+core = true
+tests = [
+  "crates/core/tests/conformance.rs::conformance_urls_group",
+  "conformance/cases/urls.json#auth-url-default-scopes",
+  "conformance/cases/urls.json#auth-url-trailing-slash-base",
+  "conformance/cases/urls.json#auth-url-custom-scopes-and-params",
+  "crates/core/tests/security_and_protocol.rs::pkce_state_urls_logout_and_bookstack_claim_helpers",
+]
+
+[[ability]]
+id = "state-and-nonce-validation"
+upstream = "Provider::hasInvalidState(), isInvalidNonce(), getNonce(), InvalidStateException, InvalidNonceException"
+status = "covered"
+core = true
+tests = [
+  "crates/core/tests/conformance.rs::conformance_user_group",
+  "conformance/cases/user.json#callback-invalid-state-rejected",
+  "conformance/cases/jwt.json#jwt-wrong-nonce-rs256",
+  "conformance/cases/jwt.json#jwt-missing-nonce-rs256",
+  "crates/core/tests/security_and_protocol.rs::pkce_state_urls_logout_and_bookstack_claim_helpers",
+]
+
+[[ability]]
+id = "token-exchange"
+upstream = "Provider::getAccessTokenResponse() (authorization_code grant)"
+status = "covered"
+core = true
+tests = [
+  "crates/core/tests/conformance.rs::conformance_user_group",
+  "conformance/cases/user.json#callback-full-verified-flow",
+  "crates/core/tests/security_and_protocol.rs::token_exchange_sends_pkce_verifier_and_basic_or_post_client_auth",
+]
+
+[[ability]]
+id = "jwt-static-public-key-verification"
+upstream = "Provider::verifyAndDecodeJWT() with jwt_public_key (RS256 PEM)"
+status = "covered"
+core = true
+tests = [
+  "crates/core/tests/conformance.rs::conformance_jwt_group",
+  "conformance/cases/jwt.json#jwt-valid-rs256-static-pem",
+  "conformance/cases/jwt.json#jwt-tampered-signature-rs256",
+  "conformance/cases/jwt.json#jwt-expired-rs256",
+  "conformance/cases/jwt.json#jwt-alg-none-rejected",
+  "conformance/cases/jwt.json#jwt-hs256-key-confusion-rejected",
+  "crates/core/tests/security_and_protocol.rs::verifies_all_rsa_pkcs1_and_pss_algorithms_with_spki_pkcs1_and_x509_pem",
+]
+
+[[ability]]
+id = "jwks-fetch-cache-and-verification"
+upstream = "Provider::getJwks() and verifyAndDecodeJWT() with JWKS key set and 1-hour cache"
+status = "covered"
+core = true
+tests = [
+  "crates/core/tests/conformance.rs::conformance_jwt_group",
+  "conformance/cases/jwt.json#jwt-valid-rs256-jwks",
+  "conformance/cases/jwt.json#jwt-valid-es256-jwks",
+  "conformance/cases/jwt.json#jwt-unknown-kid-jwks",
+  "crates/core/tests/security_and_protocol.rs::jwks_bounds_and_key_filtering",
+  "crates/core/tests/security_and_protocol.rs::jwks_kid_rotation_refreshes_once_and_respects_cooldown",
+  "crates/core/tests/security_and_protocol.rs::jwks_unknown_kid_cooldown_prevents_refresh_amplification",
+]
+
+[[ability]]
+id = "mandatory-jwt-verification"
+upstream = "Provider::$verifyJwt = false / verify_jwt config bypass to unsigned base64 decoding"
+status = "diverged"
+core = true
+reason = "Security hardening: Rust always requires cryptographic signature verification against pinned asymmetric algorithms and never falls back to unverified base64 payload decoding."
+tests = [
+  "crates/core/tests/security_and_protocol.rs::rejects_alg_none_all_cases_hs_key_confusion_unpinned_alg_crit_and_header_injection",
+]
+
+[[ability]]
+id = "userinfo-fallback-and-bearer-auth"
+upstream = "Provider::getUserByToken() and email-missing UserInfo fallback"
+status = "diverged"
+core = true
+reason = "Security hardening: Rust transmits the access token in the `Authorization: Bearer` header per RFC 6750 §2.1 instead of `?access_token=` in the query string, and enforces `userinfo.sub == id_token.sub` per OIDC Core §5.3.4."
+tests = [
+  "crates/core/tests/conformance.rs::conformance_user_group",
+  "conformance/cases/user.json#callback-userinfo-fallback-for-missing-email",
+  "conformance/cases/user.json#callback-empty-email-rejected",
+  "crates/core/tests/security_and_protocol.rs::discovery_issuer_mismatch_and_userinfo_sub_mismatch_and_signed_userinfo",
+]
+
+[[ability]]
+id = "user-claim-mapping"
+upstream = "Provider::mapUserToObject() (id/sub, email, name, nickname, given_name, family_name, idp, role, groups, raw)"
+status = "covered"
+core = true
+tests = [
+  "crates/core/tests/conformance.rs::conformance_user_group",
+  "conformance/cases/user.json#map-user-full-claims",
+  "conformance/cases/user.json#map-user-minimal-claims",
+  "crates/core/tests/security_and_protocol.rs::pkce_state_urls_logout_and_bookstack_claim_helpers",
+]
+
+[[ability]]
+id = "laravel-service-provider-and-config"
+upstream = "OIDCExtendSocialite::handle() and Provider::additionalConfigKeys()"
+status = "diverged"
+core = false
+reason = "Native Laravel for Rust 0.2 integration: registers `OidcConfig` (`#[derive(Section)]`) and a singleton `OidcClient` via `OidcServiceProvider`, returning explicit `AuthorizationState` values instead of mutating a global Socialite session."
+tests = [
+  "crates/laravel-rust-oidc/tests/adapter.rs::oidc_config_loads_kovah_and_bookstack_env_vars_and_redacts_secret",
+  "crates/laravel-rust-oidc/tests/adapter.rs::oidc_config_accepts_bookstack_env_aliases_and_rejects_disallowed_algorithms",
+  "crates/laravel-rust-oidc/tests/adapter.rs::service_provider_discovers_oidc_config_section",
+]
