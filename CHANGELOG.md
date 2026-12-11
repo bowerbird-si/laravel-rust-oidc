@@ -6,6 +6,37 @@ versioning rules: while the version is `0.x`, a minor release may break, a patch
 
 ## [Unreleased]
 
+## [0.2.0] - 2026-12-11
+
+Requires `laravel-rust` 0.3 (was 0.2).
+
+### Changed
+
+- **Breaking:** requires `laravel-rust` 0.3 (was 0.2).
+
+### Migration from 0.1
+
+Update both dependencies if you use the Laravel adapter.
+
+Before
+
+```toml
+[dependencies]
+laravel-rust = "0.2"
+laravel-rust-oidc = "0.1"
+```
+
+After
+
+```toml
+[dependencies]
+laravel-rust = "0.3"
+laravel-rust-oidc = "0.2"
+```
+
+If you use only `laravel-rust-oidc-core`, update it to `"0.2"`.
+The core crate remains independent of Laravel.
+
 ## [0.1.0] - 2026-12-07
 
 ### Added

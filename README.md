@@ -8,13 +8,13 @@ Rust port of [`kovah/laravel-socialite-oidc`](https://github.com/Kovah/laravel-s
 
 It aims to produce the same behaviour as the PHP package on Laravel for Rust, with mandatory cryptographic verification, and is tested against fixtures that PHP itself generates.
 
-**Status:** `0.1.0` (`alpha`).
+**Status:** `0.2.0` (`alpha`).
 
 ## Quick start
 
 ```toml
 [dependencies]
-laravel-rust-oidc = "0.1"
+laravel-rust-oidc = "0.2"
 ```
 
 ```rust
@@ -88,7 +88,7 @@ Every deliberate difference from `kovah/laravel-socialite-oidc` is listed here a
 - **Token endpoint authentication default (`token-exchange`):** PHP Socialite defaults to `client_secret_post` (form body). Rust defaults to RFC 6749 §2.3.1 `client_secret_basic` (matching BookStack) and supports `client_secret_post` via `TokenEndpointAuthMethod::ClientSecretPost` or `OIDC_TOKEN_AUTH_METHOD=client_secret_post`.
 - **Reserved authorization and logout parameters (`reserved-authorization-parameters`):** PHP merges `with()` parameters over the protocol fields. Rust refuses extra parameters or existing endpoint query parameters named `client_id`, `redirect_uri`, `scope`, `response_type`, `state`, `nonce`, `code_challenge`, or `code_challenge_method` (and managed logout parameter names on `end_session_endpoint`), so they cannot switch off PKCE or duplicate protocol fields.
 - **Bearer header for UserInfo (`userinfo-fallback-and-bearer-auth`):** PHP transmits `access_token` in the UserInfo URL query string (`?access_token=`). Rust sends `Authorization: Bearer <access_token>` per RFC 6750 §2.1, requires `application/json` (or `+json`) or signed `application/jwt` content types, enforces `userinfo.sub == id_token.sub` per OIDC Core §5.3.4, merges UserInfo into verified ID token claims while keeping protocol claims, and clears any carried-over `email_verified` flag whenever UserInfo changes `email` without supplying a new verification status.
-- **Laravel for Rust adapter (`laravel-service-provider-and-config`):** PHP extends Socialite via `OIDCExtendSocialite` and writes session keys directly. Rust provides `OidcConfig` (`#[derive(Section)]`) and `OidcServiceProvider` for Laravel for Rust `0.2`, returning explicit `AuthorizationState` values for the application to store in its session. A saved state without the PKCE verifier fails with `InvalidState` before the token request.
+- **Laravel for Rust adapter (`laravel-service-provider-and-config`):** PHP extends Socialite via `OIDCExtendSocialite` and writes session keys directly. Rust provides `OidcConfig` (`#[derive(Section)]`) and `OidcServiceProvider` for Laravel for Rust `0.3`, returning explicit `AuthorizationState` values for the application to store in its session. A saved state without the PKCE verifier fails with `InvalidState` before the token request.
 
 ## Installation and configuration
 
@@ -100,7 +100,7 @@ See the [guide](https://github.com/bowerbird-si/laravel-rust-oidc/blob/main/docs
 | Crate | Framework | Lowest supported | Latest tested | MSRV |
 | --- | --- | --- | --- | --- |
 | `laravel-rust-oidc-core` | none | — | — | 1.99 |
-| `laravel-rust-oidc` | `laravel-rust` 0.2 | 0.2.0 | 0.2.0 | 1.99 |
+| `laravel-rust-oidc` | `laravel-rust` 0.3 | 0.3.0 | 0.3.0 | 1.99 |
 <!-- /kit:compatibility -->
 
 <!-- kit:counts -->

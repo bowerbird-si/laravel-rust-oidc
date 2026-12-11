@@ -6,7 +6,7 @@ Install `laravel-rust-oidc`, configure `OIDC_*` environment variables, register 
 
 | Crate | Framework dependency | Use when |
 | --- | --- | --- |
-| `laravel-rust-oidc` | `laravel-rust` 0.2 | Integrating OIDC login into a Laravel for Rust application via `OidcServiceProvider` and `OidcConfig`. |
+| `laravel-rust-oidc` | `laravel-rust` 0.3 | Integrating OIDC login into a Laravel for Rust application via `OidcServiceProvider` and `OidcConfig`. |
 | `laravel-rust-oidc-core` | none | Embedding an async OIDC client in a standalone Axum/Tokio service, CLI, or custom web framework. |
 
 Both crates enforce `#![forbid(unsafe_code)]` and use `ring` + `rustls` with `webpki-roots` (no OpenSSL dependency).
@@ -16,21 +16,21 @@ Both crates enforce `#![forbid(unsafe_code)]` and use `ring` + `rustls` with `we
 Add the Laravel adapter from crates.io:
 
 ```sh
-cargo add laravel-rust-oidc
+cargo add laravel-rust-oidc@0.2
 ```
 
 Or add it to `Cargo.toml`:
 
 ```toml
 [dependencies]
-laravel-rust-oidc = "0.1"
+laravel-rust-oidc = "0.2"
 ```
 
 For the framework-free core client only:
 
 ```toml
 [dependencies]
-laravel-rust-oidc-core = "0.1"
+laravel-rust-oidc-core = "0.2"
 ```
 
 ## Configure Laravel for Rust

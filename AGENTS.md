@@ -2,7 +2,7 @@
 
 Rust port of kovah/laravel-socialite-oidc: OpenID Connect client, discovery, PKCE and JWT verification for Laravel for Rust.
 
-This package follows the bowerbird-si [package standards](https://github.com/bowerbird-si/package-kit/blob/2db68313b812d75de3931337e05a6d81c6f70fd7/STANDARDS.md)
+This package follows the bowerbird-si [package standards](https://github.com/bowerbird-si/package-kit/blob/23086d6ac61598f9590b1d93d0cfd0ee86e18a1d/STANDARDS.md)
 at the kit commit pinned in `kit.toml`. The skills in `.agents/skills/` teach the workflows; read the
 matching one before you start:
 

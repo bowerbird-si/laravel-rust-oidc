@@ -2,8 +2,8 @@
 # docs/index.md. Keep the claims in step with the README; every example here is checked against it.
 
 tagline = "OpenID Connect 1.0 sign-in, discovery, PKCE, and mandatory JWT verification for Laravel for Rust."
-lead = "Rust port of kovah/laravel-socialite-oidc v0.8.0 verified against 24 PHP fixtures, built on pure-Rust ring and rustls with no OpenSSL dependency. Pin asymmetric signing algorithms, cache discovery and JWKS, merge UserInfo claims safely, and integrate with Laravel for Rust 0.2."
-install = "cargo add laravel-rust-oidc"
+lead = "Rust port of kovah/laravel-socialite-oidc v0.8.0 verified against 24 PHP fixtures, built on pure-Rust ring and rustls with no OpenSSL dependency. Pin asymmetric signing algorithms, cache discovery and JWKS, merge UserInfo claims safely, and integrate with Laravel for Rust 0.3."
+install = "cargo add laravel-rust-oidc@0.2"
 
 [[feature]]
 title = "Mandatory JWT verification"
@@ -22,7 +22,7 @@ title = "Safe UserInfo and nested claims"
 text = "Sends `Authorization: Bearer` (never a query token), enforces `userinfo.sub == id_token.sub`, preserves ID token protocol claims, and exposes dot-path helpers like `claim_string_list` and `display_name`."
 
 [[feature]]
-title = "Laravel for Rust 0.2 adapter"
+title = "Laravel for Rust 0.3 adapter"
 text = "Register `OidcServiceProvider` to load `OidcConfig` from `kovah` and BookStack `OIDC_*` variables, validate configuration at boot, and inject a singleton `OidcClient`."
 
 [[feature]]
