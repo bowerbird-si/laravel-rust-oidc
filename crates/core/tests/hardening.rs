@@ -1,4 +1,4 @@
-//! Regression tests for the pre-release security audit (GIN-4466): JOSE parsing edge cases,
+//! Regression tests for the pre-release security audit: JOSE parsing edge cases,
 //! key/algorithm binding, claim validation, fail-closed session state, JWKS single-flight
 //! refresh, secret redaction, and configuration bounds.
 
