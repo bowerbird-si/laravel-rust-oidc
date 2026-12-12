@@ -2,8 +2,8 @@
 # `kit upgrade` updates [kit]; the rest is yours. Reference: the kit's README.
 
 [kit]
-version = "0.3.19"
-commit = "23086d6ac61598f9590b1d93d0cfd0ee86e18a1d"
+version = "0.3.20"
+commit = "2a186f65d569102ea4a8517762e17933a5cb3031"
 
 [package]
 name = "laravel-rust-oidc"
