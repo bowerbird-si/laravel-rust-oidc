@@ -6,6 +6,12 @@ versioning rules: while the version is `0.x`, a minor release may break, a patch
 
 ## [Unreleased]
 
+## [0.2.1] - 2026-12-12
+
+### Fixed
+
+- The future returned by `OidcClient::exchange_code` is now `Send`, so it can be awaited in handlers that require `Send` futures.
+
 ## [0.2.0] - 2026-12-11
 
 Requires `laravel-rust` 0.3 (was 0.2).

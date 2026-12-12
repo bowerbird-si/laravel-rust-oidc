@@ -1838,7 +1838,7 @@ dependencies = [
 
 [[package]]
 name = "laravel-rust-oidc"
-version = "0.2.0"
+version = "0.2.1"
 dependencies = [
  "base64",
  "laravel-rust",
@@ -1852,7 +1852,7 @@ dependencies = [
 
 [[package]]
 name = "laravel-rust-oidc-core"
-version = "0.2.0"
+version = "0.2.1"
 dependencies = [
  "base64",
  "der",

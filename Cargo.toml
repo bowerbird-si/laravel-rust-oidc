@@ -4,7 +4,7 @@ members = ["crates/core", "crates/laravel-rust-oidc"]
 exclude = ["fuzz"]
 
 [workspace.package]
-version = "0.2.0"
+version = "0.2.1"
 edition = "2024"
 rust-version = "1.99"
 license = "MIT"
@@ -16,7 +16,7 @@ authors = ["Bowerbird SI"]
 base64 = "0.23.1"
 der = { version = "0.8.3", features = ["oid"] }
 laravel-rust = { version = "0.3", default-features = false }
-laravel-rust-oidc-core = { version = "0.2.0", path = "crates/core" }
+laravel-rust-oidc-core = { version = "0.2.1", path = "crates/core" }
 pem-rfc7468 = { version = "1.0.0", features = ["alloc"] }
 reqwest = { version = "0.13", default-features = false, features = ["rustls-no-provider"] }
 ring = "0.17.14"

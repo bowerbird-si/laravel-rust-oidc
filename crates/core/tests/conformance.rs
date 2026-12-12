@@ -8,9 +8,9 @@ use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
 
 use laravel_rust_oidc_core::{
-    AuthorizationState, HttpFuture, HttpRequest, HttpResponse, HttpTransport, OidcClient, OidcClientConfig,
-    OidcDiscovery, OidcError, OidcTokens, OidcUser, SigningAlgorithm, TokenEndpointAuthMethod,
-    VerificationKey, discovery_url,
+    AuthorizationState, HttpFuture, HttpRequest, HttpResponse, HttpTransport, LogoutParams, OidcClient,
+    OidcClientConfig, OidcDiscovery, OidcError, OidcTokens, OidcUser, SigningAlgorithm,
+    TokenEndpointAuthMethod, VerificationKey, discovery_url,
 };
 use serde_json::{Map, Value, json};
 
@@ -98,6 +98,36 @@ impl HttpTransport for QueueTransport {
             next.ok_or_else(|| OidcError::Http("no queued mock HTTP response".to_owned()))
         })
     }
+}
+
+#[test]
+fn public_oidc_client_futures_are_send() {
+    fn assert_send(_: impl Future + Send) {}
+
+    let config = OidcClientConfig::new(
+        "https://idp.example.com",
+        "client",
+        "test-secret",
+        "https://app.example.com/callback",
+    );
+    let client = OidcClient::with_transport(config, QueueTransport::new(Vec::new()))
+        .unwrap_or_else(|error| panic!("OIDC client: {error}"));
+    let state = AuthorizationState {
+        state: "state".to_owned(),
+        nonce: None,
+        code_verifier: None,
+        code_challenge: None,
+        code_challenge_method: None,
+    };
+
+    // These futures are type-checked without being polled.
+    assert_send(client.discover());
+    assert_send(client.authorization_url(&[]));
+    assert_send(client.authorization_url_with_state(state.clone(), &[]));
+    assert_send(client.verify_id_token("id-token", None, None));
+    assert_send(client.exchange_code("code", "state", &state));
+    assert_send(client.fetch_userinfo("access-token", "subject"));
+    assert_send(client.logout_url(&LogoutParams::default()));
 }
 
 fn json_response(status: u16, body: impl Into<String>) -> HttpResponse {

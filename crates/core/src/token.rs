@@ -115,15 +115,6 @@ pub(crate) async fn exchange_authorization_code<T: HttpTransport>(
         ));
     }
 
-    let mut form = form_urlencoded::Serializer::new(String::new());
-    form.append_pair("grant_type", "authorization_code");
-    form.append_pair("code", params.code);
-    form.append_pair("redirect_uri", params.redirect_uri);
-
-    if let Some(verifier) = params.code_verifier {
-        form.append_pair("code_verifier", verifier);
-    }
-
     let mut headers = vec![
         ("Accept".to_owned(), "application/json".to_owned()),
         (
@@ -132,23 +123,35 @@ pub(crate) async fn exchange_authorization_code<T: HttpTransport>(
         ),
     ];
 
-    match params.auth_method {
-        TokenEndpointAuthMethod::ClientSecretBasic => {
-            // RFC 6749 §2.3.1: URL-encode client_id and client_secret before base64 encoding.
-            let encoded_id: String = form_urlencoded::byte_serialize(params.client_id.as_bytes()).collect();
-            let encoded_secret: String =
-                form_urlencoded::byte_serialize(params.client_secret.as_bytes()).collect();
-            let credentials = format!("{encoded_id}:{encoded_secret}");
-            let header_val = format!("Basic {}", STANDARD.encode(credentials.as_bytes()));
-            headers.push(("Authorization".to_owned(), header_val));
-        }
-        TokenEndpointAuthMethod::ClientSecretPost => {
-            form.append_pair("client_id", params.client_id);
-            form.append_pair("client_secret", params.client_secret);
-        }
-    }
+    let body = {
+        let mut form = form_urlencoded::Serializer::new(String::new());
+        form.append_pair("grant_type", "authorization_code");
+        form.append_pair("code", params.code);
+        form.append_pair("redirect_uri", params.redirect_uri);
 
-    let body = form.finish().into_bytes();
+        if let Some(verifier) = params.code_verifier {
+            form.append_pair("code_verifier", verifier);
+        }
+
+        match params.auth_method {
+            TokenEndpointAuthMethod::ClientSecretBasic => {
+                // RFC 6749 §2.3.1: URL-encode client_id and client_secret before base64 encoding.
+                let encoded_id: String =
+                    form_urlencoded::byte_serialize(params.client_id.as_bytes()).collect();
+                let encoded_secret: String =
+                    form_urlencoded::byte_serialize(params.client_secret.as_bytes()).collect();
+                let credentials = format!("{encoded_id}:{encoded_secret}");
+                let header_val = format!("Basic {}", STANDARD.encode(credentials.as_bytes()));
+                headers.push(("Authorization".to_owned(), header_val));
+            }
+            TokenEndpointAuthMethod::ClientSecretPost => {
+                form.append_pair("client_id", params.client_id);
+                form.append_pair("client_secret", params.client_secret);
+            }
+        }
+
+        form.finish().into_bytes()
+    };
     let request = HttpRequest {
         method: HttpMethod::Post,
         url: params.token_endpoint.clone(),

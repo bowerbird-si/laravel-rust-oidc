@@ -104,7 +104,7 @@ See the [guide](https://github.com/bowerbird-si/laravel-rust-oidc/blob/main/docs
 <!-- /kit:compatibility -->
 
 <!-- kit:counts -->
-58 tests · 24 PHP fixtures · 4 fuzz targets (counted by `kit readme`)
+59 tests · 24 PHP fixtures · 4 fuzz targets (counted by `kit readme`)
 <!-- /kit:counts -->
 
 <!-- kit:related -->
