@@ -31,7 +31,7 @@ text = "Depend on `laravel-rust-oidc-core` directly for `OidcClient`, `OidcClien
 
 [[feature]]
 title = "Sign in with Apple"
-text = "Enable the apple feature to sign ES256 client secrets from .p8 keys and verify native identity tokens against Apple's cached JWKS."
+text = "Enable the apple feature to sign ES256 client secrets from .p8 keys and verify RS256 identity tokens against Apple's cached JWKS."
 
 [[example]]
 title = "Redirect and callback exchange"

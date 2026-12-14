@@ -252,8 +252,8 @@ impl VerificationKey {
 
         let material = match jwk.kty.as_str() {
             "RSA" => {
-                let n = decode_jwk_component(jwk.n.as_deref(), "n")?;
-                let e = decode_jwk_component(jwk.e.as_deref(), "e")?;
+                let n = decode_jwk_uint(jwk.n.as_deref(), "n")?;
+                let e = decode_jwk_uint(jwk.e.as_deref(), "e")?;
                 let (n, e) = normalize_rsa_components(&n, &e)?;
                 KeyMaterial::Rsa {
                     n,
@@ -461,6 +461,17 @@ fn decode_jwk_component(value: Option<&str>, name: &str) -> Result<Vec<u8>> {
     URL_SAFE_NO_PAD
         .decode(raw.as_bytes())
         .map_err(|err| OidcError::InvalidKey(format!("invalid base64url in JWK `{name}`: {err}")))
+}
+
+fn decode_jwk_uint(value: Option<&str>, name: &str) -> Result<Vec<u8>> {
+    let bytes = decode_jwk_component(value, name)?;
+    // RFC 7518 §2 requires the minimal unsigned big-endian encoding.
+    if matches!(bytes.as_slice(), [0, _, ..]) {
+        return Err(OidcError::InvalidKey(format!(
+            "JWK `{name}` parameter has a redundant leading zero octet"
+        )));
+    }
+    Ok(bytes)
 }
 
 /// Minimum accepted RSA modulus size in bits (NIST SP 800-131A; `ring`'s `*_2048_8192` limits).

@@ -15,8 +15,8 @@ The same types and functions are available from either crate's `apple` module.
 
 Load the unencrypted P-256 PKCS#8 `.p8` file from Apple Developer into a zeroizing buffer
 on the server. Pass the Team ID, key ID, and the same App ID or Services ID you send as
-`client_id`. Choose a lifetime of 1 through 15,777,000 seconds and renew the secret before it
-expires. [Apple's client-secret documentation](https://developer.apple.com/documentation/accountorganizationaldatasharing/creating-a-client-secret)
+`client_id`. Choose a lifetime of 1 through 15,552,000 seconds (180 days) and renew the secret before
+it expires. [Apple's client-secret documentation](https://developer.apple.com/documentation/accountorganizationaldatasharing/creating-a-client-secret)
 
 ```rust
 use std::fs::File;
@@ -69,12 +69,17 @@ async fn verify_login(
 
 Create the verifier once and reuse it across requests. It fetches public keys from
 `https://appleid.apple.com/auth/keys`. Use the verified `sub` as the account identifier under
-Apple's issuer. Email and other optional claims can be absent. Pass `None` for nonce policy only
-when your flow has another way to bind the token to the sign-in attempt.
+Apple's issuer. The verifier accepts RS256 identity tokens. A signed audience can be a string
+or a non-empty array of strings. Every entry must be a configured client ID.
+`AppleIdentity::aud` returns the first entry for an array. Email and other optional claims can
+be absent. Pass `None` for nonce policy only when your flow has another way to bind the token
+to the sign-in attempt.
 
-For offline verification, call `apple::verify_identity_token(token, &jwks, &policy, nonce, now)`
-with a trusted Apple key set and Unix timestamp. Use `AppleIdentityVerifier::verify_at` and an
-injected `HttpTransport` to test the async path without a live call.
+For offline verification, pass trusted Apple JWKS bytes to `AppleJwks::from_json_bytes` and
+call `snapshot.verify_at(token, &policy, nonce, now)` with a Unix timestamp. The snapshot
+parser applies the same limits and key filtering as the online verifier. Use
+`AppleIdentityVerifier::verify_at` with an injected `HttpTransport` to test the async path
+without a live call.
 
 ## Register in Laravel for Rust
 

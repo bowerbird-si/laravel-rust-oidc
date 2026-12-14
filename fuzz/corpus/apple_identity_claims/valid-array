@@ -1,0 +1,1 @@
+{"iss":"https://appleid.apple.com","aud":["com.example.ios"],"sub":"synthetic-subject","iat":1000,"exp":1500,"nonce":"synthetic-challenge","email_verified":"true"}

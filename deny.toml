@@ -1,5 +1,9 @@
 # cargo-deny, run by `scripts/kit ci deny` and the kit's central daily run.
 
+# Include the dependencies of the optional Apple signer in the audit.
+[graph]
+all-features = true
+
 [advisories]
 version = 2
 yanked = "deny"

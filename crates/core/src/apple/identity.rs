@@ -7,7 +7,7 @@ use subtle::ConstantTimeEq;
 use url::Url;
 use zeroize::Zeroizing;
 
-use crate::algorithm::SigningAlgorithm::{self, Es256, Rs256};
+use crate::algorithm::SigningAlgorithm::{self, Rs256};
 use crate::error::{OidcError, Result};
 use crate::http::{
     DEFAULT_HTTP_TIMEOUT, DEFAULT_MAX_RESPONSE_BYTES, HttpMethod, HttpRequest, HttpTransport,
@@ -21,7 +21,7 @@ use crate::jwt::{DEFAULT_CLOCK_SKEW, DEFAULT_MAX_TOKEN_BYTES, ParsedJws, parse_j
 use super::APPLE_ISSUER;
 
 const APPLE_JWKS_URL: &str = "https://appleid.apple.com/auth/keys";
-const ALGORITHMS: [SigningAlgorithm; 2] = [Rs256, Es256];
+const ALGORITHMS: [SigningAlgorithm; 1] = [Rs256];
 const MAX_CLOCK_SKEW: Duration = Duration::from_secs(300);
 
 /// How an expected session nonce is represented in an Apple identity token.
@@ -49,7 +49,7 @@ impl fmt::Debug for NonceCheck<'_> {
 pub struct AppleIdentity {
     /// Apple's stable, developer-team-scoped subject identifier.
     pub sub: String,
-    /// The matching App ID or Services ID.
+    /// The matching App ID or Services ID. For an audience array, this is its first entry.
     pub aud: String,
     /// Email address, when supplied. This may be an Apple relay address.
     pub email: Option<String>,
@@ -116,10 +116,68 @@ impl AppleIdentityPolicy {
     }
 }
 
+/// Validated RSA verification keys from a trusted Sign in with Apple JWKS snapshot.
+#[derive(Debug)]
+pub struct AppleJwks(Vec<VerificationKey>);
+
+impl AppleJwks {
+    /// Parses trusted JSON bytes with the same limits and key filtering as the online verifier.
+    ///
+    /// The parser rejects documents over 1 MiB, more than 64 keys, duplicate JSON members
+    /// and nesting beyond serde_json's recursion limit. It skips ineligible keys, including
+    /// keys with explicit null signing metadata, and requires at least one RS256-capable key.
+    ///
+    /// PHP equivalent: fetching Apple's signing keys for native ID token verification.
+    ///
+    /// ```
+    /// use laravel_rust_oidc_core::apple::AppleJwks;
+    ///
+    /// assert!(AppleJwks::from_json_bytes(br#"{"keys":[]}"#).is_err());
+    /// ```
+    pub fn from_json_bytes(bytes: &[u8]) -> Result<Self> {
+        if bytes.len() > DEFAULT_MAX_RESPONSE_BYTES {
+            return Err(OidcError::ResponseTooLarge {
+                limit: DEFAULT_MAX_RESPONSE_BYTES,
+            });
+        }
+        let keys = eligible_keys(&JwkSet::from_strict_json_bytes(bytes)?)?;
+        if keys.is_empty() {
+            return Err(OidcError::JwksFailed(
+                "Apple JWKS has no eligible signing keys".to_owned(),
+            ));
+        }
+        Ok(Self(keys))
+    }
+
+    /// Verifies an Apple identity token offline at the supplied Unix timestamp.
+    ///
+    /// PHP equivalent: verifying the signature and claims of a native Apple ID token.
+    ///
+    /// ```
+    /// # use laravel_rust_oidc_core::{Result, apple::{AppleIdentity, AppleIdentityPolicy, AppleJwks, NonceCheck}};
+    /// fn verify(jwks_json: &[u8], token: &str, nonce: &str, now: u64) -> Result<AppleIdentity> {
+    ///     let snapshot = AppleJwks::from_json_bytes(jwks_json)?;
+    ///     let policy = AppleIdentityPolicy::new(["com.example.ios"])?;
+    ///     snapshot.verify_at(token, &policy, Some(NonceCheck::Exact(nonce)), now)
+    /// }
+    /// ```
+    pub fn verify_at(
+        &self,
+        token: &str,
+        policy: &AppleIdentityPolicy,
+        nonce: Option<NonceCheck<'_>>,
+        now: u64,
+    ) -> Result<AppleIdentity> {
+        let jws = parse_identity_token(token)?;
+        verify_identity(&jws, &self.0, policy, nonce, now)
+    }
+}
+
 /// Verifies a native Apple identity token against a trusted offline JWKS snapshot.
 ///
 /// `now` is the current Unix time in seconds. Pass a nonce check to require the nonce stored
-/// for this login. The caller must obtain the keys from a trusted copy of Apple's JWKS.
+/// for this login. Use this function with an already constructed key set. When loading
+/// Apple's JWKS from JSON bytes, use [`AppleJwks::from_json_bytes`].
 pub fn verify_identity_token(
     token: &str,
     jwks: &JwkSet,
@@ -250,18 +308,7 @@ impl<T: HttpTransport> AppleIdentityVerifier<T> {
                 response.status
             )));
         }
-        if response.body.len() > DEFAULT_MAX_RESPONSE_BYTES {
-            return Err(OidcError::ResponseTooLarge {
-                limit: DEFAULT_MAX_RESPONSE_BYTES,
-            });
-        }
-        let keys = eligible_keys(&JwkSet::from_strict_json_bytes(&response.body)?)?;
-        if keys.is_empty() {
-            return Err(OidcError::JwksFailed(
-                "Apple JWKS has no eligible signing keys".to_owned(),
-            ));
-        }
-        Ok(keys)
+        AppleJwks::from_json_bytes(&response.body).map(|jwks| jwks.0)
     }
 }
 
@@ -274,10 +321,7 @@ fn eligible_keys(jwks: &JwkSet) -> Result<Vec<VerificationKey>> {
         return Err(OidcError::JwksFailed("Apple JWKS has too many keys".to_owned()));
     }
     let mut keys = jwks.verification_keys();
-    keys.retain(|key| {
-        key.kid().is_some_and(|kid| !kid.trim().is_empty())
-            && ALGORITHMS.iter().any(|&alg| key.is_compatible_with(alg))
-    });
+    keys.retain(|key| key.kid().is_some_and(|kid| !kid.trim().is_empty()) && key.is_compatible_with(Rs256));
     Ok(keys)
 }
 
@@ -298,10 +342,23 @@ fn verify_identity(
     if claims.get("iss").and_then(Value::as_str) != Some(APPLE_ISSUER) {
         return Err(invalid_claim("iss"));
     }
-    let aud = take_string(&mut claims, "aud")?.ok_or_else(|| invalid_claim("aud"))?;
-    if !policy.audiences.contains(&aud) {
-        return Err(invalid_claim("aud"));
-    }
+    let audiences = match claims.get("aud") {
+        Some(value @ Value::String(_)) => std::slice::from_ref(value),
+        Some(Value::Array(values)) => values.as_slice(),
+        _ => return Err(invalid_claim("aud")),
+    };
+    let aud = audiences
+        .first()
+        .and_then(Value::as_str)
+        .filter(|_| {
+            audiences.iter().all(|value| {
+                value.as_str().is_some_and(|aud| {
+                    !aud.is_empty() && policy.audiences.iter().any(|trusted| trusted == aud)
+                })
+            })
+        })
+        .ok_or_else(|| invalid_claim("aud"))?
+        .to_owned();
 
     let exp = optional_claim(&mut claims, "exp", Value::as_u64)?.ok_or_else(|| invalid_claim("exp"))?;
     let skew = policy.clock_skew.as_secs();

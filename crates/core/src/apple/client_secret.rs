@@ -5,8 +5,8 @@ use base64::Engine;
 use base64::engine::general_purpose::URL_SAFE_NO_PAD;
 use der::asn1::{AnyRef, OctetStringRef};
 use der::{Decode, Reader};
-use ring::rand::SystemRandom;
-use ring::signature::{ECDSA_P256_SHA256_FIXED_SIGNING, EcdsaKeyPair};
+use p256::ecdsa::{Signature, SigningKey, signature::Signer};
+use p256::pkcs8::DecodePrivateKey;
 use serde::Serialize;
 use spki::AlgorithmIdentifierRef;
 use thiserror::Error;
@@ -14,8 +14,8 @@ use zeroize::Zeroizing;
 
 use super::APPLE_ISSUER;
 
-/// Maximum Apple client-secret lifetime in seconds (six months).
-pub const MAX_CLIENT_SECRET_TTL: u64 = 15_777_000;
+/// Maximum Apple client-secret lifetime in seconds (180 days).
+pub const MAX_CLIENT_SECRET_TTL: u64 = 15_552_000;
 
 const MAX_PEM_BYTES: usize = 4096;
 
@@ -43,8 +43,8 @@ pub enum AppleSigningError {
     SigningFailed,
 }
 
-/// A validated Apple `.p8` private key, with zeroizing DER storage and redacted formatting.
-pub struct AppleSigningKey(Zeroizing<Vec<u8>>);
+/// A validated Apple `.p8` private key, with a zeroizing signing key and redacted formatting.
+pub struct AppleSigningKey(SigningKey);
 
 impl AppleSigningKey {
     /// Loads a single unencrypted P-256 PKCS#8 PEM key (Apple's `PRIVATE KEY` format).
@@ -65,15 +65,11 @@ impl AppleSigningKey {
         if label != "PRIVATE KEY" {
             return Err(AppleSigningError::InvalidKey);
         }
-        let len = decoded.len();
-        // Keep only the decoded key. The remaining bytes are zero-initialized.
-        der.truncate(len);
-        // Apple exports a bare PrivateKeyInfo. ring validates the algorithm and EC key but
-        // ignores optional outer attributes, so check the entire DER envelope first.
-        validate_private_key_info(&der).map_err(|_| AppleSigningError::InvalidKey)?;
-        EcdsaKeyPair::from_pkcs8(&ECDSA_P256_SHA256_FIXED_SIGNING, &der, &SystemRandom::new())
-            .map_err(|_| AppleSigningError::InvalidKey)?;
-        Ok(Self(der))
+        // Apple exports a bare PrivateKeyInfo. Validate the entire DER envelope before
+        // asking p256 to parse and validate the P-256 key.
+        validate_private_key_info(decoded).map_err(|_| AppleSigningError::InvalidKey)?;
+        let key = SigningKey::from_pkcs8_der(decoded).map_err(|_| AppleSigningError::InvalidKey)?;
+        Ok(Self(key))
     }
 
     /// Signs an ES256 client secret for the supplied identifiers and TTL using the system clock.
@@ -127,19 +123,16 @@ impl AppleSigningKey {
             exp,
         })?;
 
-        let rng = SystemRandom::new();
-        // Keep the parsed ring key pair local to this operation.
-        let key = EcdsaKeyPair::from_pkcs8(&ECDSA_P256_SHA256_FIXED_SIGNING, &self.0, &rng)
-            .map_err(|_| AppleSigningError::SigningFailed)?;
         let mut jwt = Zeroizing::new(String::with_capacity(header.len() + claims.len() + 2 + 86));
         jwt.push_str(&header);
         jwt.push('.');
         jwt.push_str(&claims);
-        let sig = key
-            .sign(&rng, jwt.as_bytes())
+        let sig: Signature = self
+            .0
+            .try_sign(jwt.as_bytes())
             .map_err(|_| AppleSigningError::SigningFailed)?;
         jwt.push('.');
-        URL_SAFE_NO_PAD.encode_string(sig.as_ref(), &mut jwt);
+        URL_SAFE_NO_PAD.encode_string(sig.to_bytes(), &mut jwt);
         Ok(AppleClientSecret(jwt))
     }
 }
@@ -172,9 +165,10 @@ struct Claims<'a> {
     exp: u64,
 }
 
-fn encode_json(value: &impl Serialize) -> Result<String, AppleSigningError> {
-    let json = serde_json::to_vec(value).map_err(|_| AppleSigningError::SigningFailed)?;
-    Ok(URL_SAFE_NO_PAD.encode(json))
+fn encode_json(value: &impl Serialize) -> Result<Zeroizing<String>, AppleSigningError> {
+    let mut json = Zeroizing::new(Vec::new());
+    serde_json::to_writer(&mut *json, value).map_err(|_| AppleSigningError::SigningFailed)?;
+    Ok(Zeroizing::new(URL_SAFE_NO_PAD.encode(&*json)))
 }
 
 /// A signed client-secret JWT, redacted in logs and zeroized on drop.
@@ -214,8 +208,10 @@ impl fmt::Debug for AppleClientSecret {
 
 #[cfg(test)]
 mod tests {
+    use ring::rand::SystemRandom;
     use ring::signature::{
-        ECDSA_P256_SHA256_FIXED, ECDSA_P384_SHA384_FIXED_SIGNING, KeyPair, UnparsedPublicKey,
+        ECDSA_P256_SHA256_FIXED, ECDSA_P256_SHA256_FIXED_SIGNING, ECDSA_P384_SHA384_FIXED_SIGNING,
+        EcdsaKeyPair, KeyPair, UnparsedPublicKey,
     };
     use serde_json::{Value, json};
 
@@ -285,10 +281,10 @@ mod tests {
     #[test]
     fn validates_lifetime_identifiers_and_clock_overflow() {
         let (key, _) = key();
-        for ttl in [1, MAX_CLIENT_SECRET_TTL] {
+        for ttl in [1, 15_552_000] {
             assert!(key.sign_at(TEAM, KEY, CLIENT, ttl, 0).is_ok());
         }
-        for ttl in [0, MAX_CLIENT_SECRET_TTL + 1] {
+        for ttl in [0, 15_552_001] {
             assert!(matches!(
                 key.sign_at(TEAM, KEY, CLIENT, ttl, 0),
                 Err(AppleSigningError::InvalidTtl)

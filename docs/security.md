@@ -41,17 +41,20 @@ Every `OidcClient` verifies ID tokens and signed UserInfo JWTs exclusively again
   checks that the key's public point matches the private scalar. Owned PEM, DER, and client-secret
   JWT buffers are zeroized on drop. Formatting the key or JWT produces a redacted value.
 - Client secrets use ES256 with 64-byte IEEE P1363 signatures (`r || s`). Lifetime is limited to
-  1 through 15,777,000 seconds. Use a short lifetime and keep the `.p8` in server-side secret storage.
-- Identity tokens accept RS256 and ES256 and require an exact `kid` match with a compatible JWK.
-  If a JWK advertises `use`, it must be `sig`. The JOSE header cannot select a key URL or embed a
+  1 through 15,552,000 seconds (180 days). Use a short lifetime and keep the `.p8` in server-side secret storage.
+- Identity tokens accept only RS256 and require an exact `kid` match with a compatible RSA JWK.
+  If a JWK advertises `use`, it must be `sig`. The RSA modulus and exponent must use minimal
+  unsigned encodings. The JOSE header cannot select a key URL or embed a
   verification key. The parser rejects symmetric and unsigned tokens and duplicate JSON members.
 - The async verifier uses the fixed Apple HTTPS JWKS URL with certificate validation and redirects
-  disabled by the default transport. The body limit is 1 MiB and the key limit is 64. Fresh keys
+  disabled by the default transport. Both this path and `AppleJwks::from_json_bytes` enforce a
+  1 MiB body limit, a 64-key limit and strict JSON parsing. Fresh keys
   are cached for an hour. At most one fetch can run per verifier, attempts have a 30-second
   cooldown, and a known key with a failed signature does not trigger rotation. Custom transports
   must preserve TLS validation and the no-redirect policy.
-- Signed claims must contain the exact Apple issuer, a configured single audience, a nonblank
-  subject, and valid integer `iat` and `exp` timestamps. The expiration boundary is strict after
+- Signed claims must contain the exact Apple issuer, a nonblank subject, and valid integer
+  `iat` and `exp` timestamps. The audience must be an allowlisted client ID or a non-empty array
+  containing only allowlisted client IDs. The expiration boundary is strict after
   applying the configured skew (60 seconds by default, up to 300). The two optional email flags
   accept JSON booleans and the lowercase strings `"true"` or `"false"`.
 - When supplied, both nonce policies require the signed claim and compare its bytes in constant

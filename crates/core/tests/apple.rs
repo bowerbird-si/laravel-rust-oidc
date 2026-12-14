@@ -7,13 +7,14 @@ use std::time::Duration;
 use base64::Engine;
 use base64::engine::general_purpose::URL_SAFE_NO_PAD;
 use laravel_rust_oidc_core::apple::{
-    AppleIdentity, AppleIdentityPolicy, AppleIdentityVerifier, NonceCheck, verify_identity_token,
+    AppleIdentity, AppleIdentityPolicy, AppleIdentityVerifier, AppleJwks, NonceCheck, verify_identity_token,
 };
 use laravel_rust_oidc_core::{
-    HttpFuture, HttpMethod, HttpRequest, HttpResponse, HttpTransport, JwkSet, OidcError,
+    DEFAULT_MAX_RESPONSE_BYTES, HttpFuture, HttpMethod, HttpRequest, HttpResponse, HttpTransport, JwkSet,
+    OidcError,
 };
 use ring::rand::SystemRandom;
-use ring::signature::{ECDSA_P256_SHA256_FIXED_SIGNING, EcdsaKeyPair, KeyPair};
+use ring::signature::{ECDSA_P256_SHA256_FIXED_SIGNING, EcdsaKeyPair, RSA_PKCS1_SHA256, RsaKeyPair};
 use serde_json::{Value, json};
 
 const NOW: u64 = 1200;
@@ -33,48 +34,45 @@ fn claims() -> Value {
     json!({"iss": ISSUER, "aud": AUD, "sub": "synthetic-subject", "iat": 1000, "exp": 1500})
 }
 
-struct TestKey(EcdsaKeyPair);
+const TEST_JWKS: &[u8] = include_bytes!("fixtures/apple_test_jwks.json");
+const TEST_HEADER: &str = r#"{"alg":"RS256","kid":"synthetic-rsa","typ":"JWT"}"#;
+
+struct TestKey(RsaKeyPair);
 
 impl TestKey {
     fn new() -> Self {
-        let rng = SystemRandom::new();
-        let der = good(EcdsaKeyPair::generate_pkcs8(
-            &ECDSA_P256_SHA256_FIXED_SIGNING,
-            &rng,
-        ));
-        Self(good(EcdsaKeyPair::from_pkcs8(
-            &ECDSA_P256_SHA256_FIXED_SIGNING,
-            der.as_ref(),
-            &rng,
-        )))
-    }
-
-    fn set(&self) -> JwkSet {
-        let point = self.0.public_key().as_ref();
-        good(JwkSet::from_json_bytes(&good(serde_json::to_vec(
-            &json!({"keys": [{
-                "kty": "EC", "crv": "P-256", "kid": "ec-test", "use": "sig", "alg": "ES256",
-                "x": URL_SAFE_NO_PAD.encode(&point[1..33]), "y": URL_SAFE_NO_PAD.encode(&point[33..65]),
-            }]}),
+        Self(good(RsaKeyPair::from_der(include_bytes!(
+            "fixtures/apple_test_rsa.der"
         ))))
     }
 
+    fn set(&self) -> JwkSet {
+        good(JwkSet::from_json_bytes(TEST_JWKS))
+    }
+
     fn sign(&self, claims: &Value) -> String {
-        self.sign_raw(
-            r#"{"alg":"ES256","kid":"ec-test","typ":"JWT"}"#,
-            &claims.to_string(),
-        )
+        self.sign_raw(TEST_HEADER, &claims.to_string())
     }
 
     fn sign_raw(&self, header: &str, body: &str) -> String {
-        let message = format!(
-            "{}.{}",
-            URL_SAFE_NO_PAD.encode(header),
-            URL_SAFE_NO_PAD.encode(body)
-        );
-        let sig = good(self.0.sign(&SystemRandom::new(), message.as_bytes()));
-        format!("{message}.{}", URL_SAFE_NO_PAD.encode(sig.as_ref()))
+        let message = signing_input(header, body);
+        let mut signature = vec![0; self.0.public().modulus_len()];
+        good(self.0.sign(
+            &RSA_PKCS1_SHA256,
+            &SystemRandom::new(),
+            message.as_bytes(),
+            &mut signature,
+        ));
+        format!("{message}.{}", URL_SAFE_NO_PAD.encode(signature))
     }
+}
+
+fn signing_input(header: &str, body: &str) -> String {
+    format!(
+        "{}.{}",
+        URL_SAFE_NO_PAD.encode(header),
+        URL_SAFE_NO_PAD.encode(body)
+    )
 }
 
 fn rsa_vector() -> (String, JwkSet) {
@@ -87,7 +85,7 @@ fn rsa_vector() -> (String, JwkSet) {
 }
 
 #[test]
-fn verifies_rs256_string_booleans_and_es256_native_booleans() {
+fn verifies_rs256_string_and_native_booleans() {
     let (token, set) = rsa_vector();
     let identity = good(verify_identity_token(&token, &set, &policy(), None, NOW));
     assert_eq!(identity.email_verified, Some(true));
@@ -95,7 +93,7 @@ fn verifies_rs256_string_booleans_and_es256_native_booleans() {
     assert_eq!(identity.email, None);
     assert_eq!(identity.nonce_supported, None);
 
-    let ec = TestKey::new();
+    let key = TestKey::new();
     let mut claims = claims();
     claims["email_verified"] = json!(false);
     claims["is_private_email"] = json!(true);
@@ -104,8 +102,8 @@ fn verifies_rs256_string_booleans_and_es256_native_booleans() {
     claims["auth_time"] = json!(990);
     claims["nonce_supported"] = json!(true);
     let identity = good(verify_identity_token(
-        &ec.sign(&claims),
-        &ec.set(),
+        &key.sign(&claims),
+        &key.set(),
         &policy(),
         None,
         NOW,
@@ -129,7 +127,6 @@ fn rejects_bad_issuer_audience_subject_and_optional_claim_types() {
     for (field, invalid) in [
         ("iss", json!("https://appleid.apple.com/")),
         ("aud", json!("Com.example.ios")),
-        ("aud", json!([AUD, "untrusted"])),
         ("sub", json!("")),
         ("sub", json!(1)),
         ("email", json!(false)),
@@ -155,6 +152,31 @@ fn rejects_bad_issuer_audience_subject_and_optional_claim_types() {
     assert!(AppleIdentityPolicy::new([AUD, ""]).is_err());
     assert!(policy().with_clock_skew(Duration::from_secs(300)).is_ok());
     assert!(policy().with_clock_skew(Duration::from_secs(301)).is_err());
+}
+
+#[test]
+fn accepts_audience_arrays_only_when_every_entry_is_trusted() {
+    let key = TestKey::new();
+    let jwks = good(AppleJwks::from_json_bytes(TEST_JWKS));
+    let mut claims = claims();
+    for audience in [json!([AUD]), json!([AUD, "com.example.web"])] {
+        claims["aud"] = audience;
+        let identity = good(jwks.verify_at(&key.sign(&claims), &policy(), None, NOW));
+        assert_eq!(identity.aud, AUD);
+    }
+    for audience in [
+        json!([AUD, "com.evil.other"]),
+        json!(["com.evil.other", AUD]),
+        json!([AUD, 1]),
+        json!([AUD, ""]),
+        json!([]),
+    ] {
+        claims["aud"] = audience;
+        assert!(matches!(
+            jwks.verify_at(&key.sign(&claims), &policy(), None, NOW),
+            Err(OidcError::InvalidClaims(_))
+        ));
+    }
 }
 
 #[test]
@@ -241,8 +263,11 @@ fn rejects_bad_signature_wrong_key_id_key_use_and_algorithm_mismatch() {
     let mut jwks = key.set();
     let token = key.sign(&claims());
     let verify = |token: &str, jwks: &JwkSet| verify_identity_token(token, jwks, &policy(), None, NOW);
+    let bad_signature = key.sign_raw(TEST_HEADER, "{}");
+    let (message, _) = token.rsplit_once('.').unwrap_or_default();
+    let (_, signature) = bad_signature.rsplit_once('.').unwrap_or_default();
     assert!(matches!(
-        verify(&token, &TestKey::new().set()),
+        verify(&format!("{message}.{signature}"), &jwks),
         Err(OidcError::InvalidSignature(_))
     ));
 
@@ -255,7 +280,7 @@ fn rejects_bad_signature_wrong_key_id_key_use_and_algorithm_mismatch() {
     jwks.keys[0].key_use = Some("enc".to_owned());
     assert!(verify(&token, &jwks).is_err());
     jwks = key.set();
-    jwks.keys[0].alg = Some("RS256".to_owned());
+    jwks.keys[0].alg = Some("PS256".to_owned());
     assert!(verify(&token, &jwks).is_err());
 }
 
@@ -269,37 +294,37 @@ fn rejects_algorithm_confusion_and_malformed_jose() {
     };
     let body = claims().to_string();
     for alg in ["none", "HS256"] {
-        let header = json!({"alg": alg, "kid": "ec-test"}).to_string();
+        let header = json!({"alg": alg, "kid": "synthetic-rsa"}).to_string();
         assert!(matches!(
             check(&header, &body),
             Err(OidcError::DisallowedAlgorithm(_))
         ));
     }
     assert!(matches!(
-        check(r#"{"alg":"PS256","kid":"ec-test"}"#, &body),
+        check(r#"{"alg":"PS256","kid":"synthetic-rsa"}"#, &body),
         Err(OidcError::AlgorithmNotAllowed { .. })
     ));
     for header in [
-        r#"{"alg":"ES256","kid":"ec-test","kid":"other"}"#,
-        r#"{"alg":"ES256"}"#,
-        r#"{"alg":"ES256","kid":null}"#,
-        r#"{"alg":"ES256","kid":"ec-test","typ":"at+jwt"}"#,
-        r#"{"alg":"ES256","kid":"ec-test","b64":false}"#,
-        r#"{"alg":"ES256","kid":"ec-test","crit":[]}"#,
-        r#"{"alg":"ES256","kid":"ec-test","jku":"http://127.0.0.1/"}"#,
+        r#"{"alg":"RS256","kid":"synthetic-rsa","kid":"other"}"#,
+        r#"{"alg":"RS256"}"#,
+        r#"{"alg":"RS256","kid":null}"#,
+        r#"{"alg":"RS256","kid":"synthetic-rsa","typ":"at+jwt"}"#,
+        r#"{"alg":"RS256","kid":"synthetic-rsa","b64":false}"#,
+        r#"{"alg":"RS256","kid":"synthetic-rsa","crit":[]}"#,
+        r#"{"alg":"RS256","kid":"synthetic-rsa","jku":"http://127.0.0.1/"}"#,
     ] {
         assert!(check(header, &body).is_err(), "accepted invalid header {header}");
     }
 
     let duplicate = format!("{},\"sub\":\"different\"}}", body.trim_end_matches('}'));
-    assert!(check(r#"{"alg":"ES256","kid":"ec-test"}"#, &duplicate).is_err());
+    assert!(check(r#"{"alg":"RS256","kid":"synthetic-rsa"}"#, &duplicate).is_err());
     let nested = format!(
         "{},\"nested\":{}0{}}}",
         body.trim_end_matches('}'),
         "[".repeat(130),
         "]".repeat(130)
     );
-    assert!(check(r#"{"alg":"ES256","kid":"ec-test"}"#, &nested).is_err());
+    assert!(check(r#"{"alg":"RS256","kid":"synthetic-rsa"}"#, &nested).is_err());
     assert!(matches!(
         verify_identity_token(&"a".repeat(65537), &jwks, &policy(), None, NOW),
         Err(OidcError::TokenTooLarge { .. })
@@ -350,7 +375,7 @@ async fn verifies_via_pinned_transport_and_reuses_one_fetch_across_requests() {
     );
     assert_eq!(good(one), good(two));
 
-    let fake = TestKey::new().sign(&claims());
+    let fake = TestKey::new().sign_raw(r#"{"alg":"RS256","kid":"unfamiliar-key"}"#, &claims().to_string());
     let (one, two) = tokio::join!(
         verifier.verify_at(&fake, None, NOW),
         verifier.verify_at(&fake, None, NOW)
@@ -362,27 +387,118 @@ async fn verifies_via_pinned_transport_and_reuses_one_fetch_across_requests() {
 }
 
 #[tokio::test]
-async fn rejects_redirects_and_duplicate_or_oversized_jwks_with_failure_cooldown() {
-    let (token, _) = rsa_vector();
-    for (status, body) in [
-        (302, Vec::new()),
-        (200, br#"{"keys":[],"keys":[]}"#.to_vec()),
-        (200, vec![b' '; 1024 * 1024 + 1]),
-    ] {
+async fn rejects_es256_identity_tokens_without_fetching_keys() {
+    let rng = SystemRandom::new();
+    let der = good(EcdsaKeyPair::generate_pkcs8(
+        &ECDSA_P256_SHA256_FIXED_SIGNING,
+        &rng,
+    ));
+    let key = good(EcdsaKeyPair::from_pkcs8(
+        &ECDSA_P256_SHA256_FIXED_SIGNING,
+        der.as_ref(),
+        &rng,
+    ));
+    let message = signing_input(r#"{"alg":"ES256","kid":"synthetic-ec"}"#, &claims().to_string());
+    let signature = good(key.sign(&rng, message.as_bytes()));
+    let token = format!("{message}.{}", URL_SAFE_NO_PAD.encode(signature.as_ref()));
+    let requests = AtomicUsize::new(0);
+    let verifier = good(AppleIdentityVerifier::with_transport(
+        policy(),
+        Transport {
+            requests: &requests,
+            status: 200,
+            body: TEST_JWKS.to_vec(),
+        },
+    ));
+    assert!(matches!(
+        verifier.verify_at(&token, None, NOW).await,
+        Err(OidcError::AlgorithmNotAllowed { .. })
+    ));
+    assert_eq!(requests.load(Ordering::SeqCst), 0);
+}
+
+#[tokio::test]
+async fn rejects_the_same_malformed_jwks_online_and_offline() {
+    let key = TestKey::new();
+    let token = key.sign(&claims());
+    let valid: Value = good(serde_json::from_slice(TEST_JWKS));
+    let duplicate = valid.to_string().replace(
+        r#""kid":"synthetic-rsa""#,
+        r#""kid":"synthetic-rsa","kid":"synthetic-rsa""#,
+    );
+    let too_deep = format!(
+        r#"{{"deep":{}0{},"keys":{}}}"#,
+        "[".repeat(130),
+        "]".repeat(130),
+        valid["keys"],
+    );
+    let mut oversized = TEST_JWKS.to_vec();
+    oversized.resize(DEFAULT_MAX_RESPONSE_BYTES + 1, b' ');
+    let mut malformed = vec![duplicate.into_bytes(), too_deep.into_bytes(), oversized];
+    for field in ["use", "key_ops", "alg"] {
+        let mut invalid = valid.clone();
+        invalid["keys"][0][field] = Value::Null;
+        malformed.push(invalid.to_string().into_bytes());
+    }
+    for field in ["n", "e"] {
+        let mut invalid = valid.clone();
+        let mut padded = vec![0];
+        padded.extend(good(
+            URL_SAFE_NO_PAD.decode(valid["keys"][0][field].as_str().unwrap_or_default()),
+        ));
+        invalid["keys"][0][field] = json!(URL_SAFE_NO_PAD.encode(padded));
+        malformed.push(invalid.to_string().into_bytes());
+    }
+    let mut wrong_alg = valid.clone();
+    wrong_alg["keys"][0]["alg"] = json!("PS256");
+    malformed.push(wrong_alg.to_string().into_bytes());
+
+    for body in malformed {
+        let Err(offline) = AppleJwks::from_json_bytes(&body) else {
+            panic!("accepted malformed Apple snapshot");
+        };
+        if body.len() > DEFAULT_MAX_RESPONSE_BYTES {
+            assert!(matches!(
+                &offline,
+                OidcError::ResponseTooLarge {
+                    limit: DEFAULT_MAX_RESPONSE_BYTES
+                }
+            ));
+        }
         let requests = AtomicUsize::new(0);
         let verifier = good(AppleIdentityVerifier::with_transport(
             policy(),
             Transport {
                 requests: &requests,
-                status,
+                status: 200,
                 body,
             },
         ));
-        for _ in 0..2 {
-            assert!(verifier.verify_at(&token, None, NOW).await.is_err());
-        }
+        let Err(online) = verifier.verify_at(&token, None, NOW).await else {
+            panic!("accepted malformed Apple JWKS from transport");
+        };
+        assert_eq!(online.to_string(), offline.to_string());
+        assert!(verifier.verify_at(&token, None, NOW).await.is_err());
         assert_eq!(requests.load(Ordering::SeqCst), 1);
     }
+}
+
+#[tokio::test]
+async fn rejects_redirects_and_cools_down_after_failure() {
+    let (token, _) = rsa_vector();
+    let requests = AtomicUsize::new(0);
+    let verifier = good(AppleIdentityVerifier::with_transport(
+        policy(),
+        Transport {
+            requests: &requests,
+            status: 302,
+            body: Vec::new(),
+        },
+    ));
+    for _ in 0..2 {
+        assert!(verifier.verify_at(&token, None, NOW).await.is_err());
+    }
+    assert_eq!(requests.load(Ordering::SeqCst), 1);
 }
 
 fn _assert_future_is_send<'a>(

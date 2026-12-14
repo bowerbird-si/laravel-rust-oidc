@@ -97,7 +97,8 @@ See the [guide](https://github.com/bowerbird-si/laravel-rust-oidc/blob/main/docs
 ### Sign in with Apple
 
 Enable the opt-in `apple` feature on either crate to generate ES256 client secrets from Apple's
-`.p8` keys and verify native identity tokens. In Laravel for Rust, register `AppleServiceProvider`
+`.p8` keys with a lifetime of up to 180 days (15,552,000 seconds) and verify native identity
+tokens using RS256. In Laravel for Rust, register `AppleServiceProvider`
 and configure `APPLE_CLIENT_IDS` to share an Apple JWKS cache across requests.
 
 ```toml
@@ -118,7 +119,7 @@ offline verification.
 <!-- /kit:compatibility -->
 
 <!-- kit:counts -->
-73 tests · 24 PHP fixtures · 4 fuzz targets (counted by `kit readme`)
+76 tests · 24 PHP fixtures · 7 fuzz targets (counted by `kit readme`)
 <!-- /kit:counts -->
 
 <!-- kit:related -->
