@@ -119,7 +119,7 @@ offline verification.
 <!-- /kit:compatibility -->
 
 <!-- kit:counts -->
-76 tests · 24 PHP fixtures · 7 fuzz targets (counted by `kit readme`)
+77 tests · 24 PHP fixtures · 7 fuzz targets (counted by `kit readme`)
 <!-- /kit:counts -->
 
 <!-- kit:related -->

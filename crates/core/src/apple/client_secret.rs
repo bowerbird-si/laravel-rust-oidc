@@ -3,8 +3,8 @@ use std::time::{SystemTime, UNIX_EPOCH};
 
 use base64::Engine;
 use base64::engine::general_purpose::URL_SAFE_NO_PAD;
-use der::asn1::{AnyRef, OctetStringRef};
-use der::{Decode, Reader};
+use der::asn1::{AnyRef, BitStringRef, ContextSpecific, OctetStringRef};
+use der::{Decode, Reader, TagNumber};
 use p256::ecdsa::{Signature, SigningKey, signature::Signer};
 use p256::pkcs8::DecodePrivateKey;
 use serde::Serialize;
@@ -141,7 +141,42 @@ fn validate_private_key_info(bytes: &[u8]) -> der::Result<()> {
     AnyRef::from_der(bytes)?.sequence(|reader| {
         let _: u8 = reader.decode()?;
         let _: AlgorithmIdentifierRef<'_> = reader.decode()?;
-        let _: &OctetStringRef = reader.decode()?;
+        let private_key: &OctetStringRef = reader.decode()?;
+        validate_ec_private_key(private_key.as_bytes())?;
+        Ok(())
+    })
+}
+
+fn validate_ec_private_key(bytes: &[u8]) -> der::Result<()> {
+    AnyRef::from_der(bytes)?.sequence(|reader| {
+        let version: u8 = reader.decode()?;
+        if version != 1 {
+            return Err(der::ErrorKind::Value {
+                tag: der::Tag::Integer,
+            }
+            .into());
+        }
+        // RFC 5915 §3: P-256 privateKey is a fixed 32-byte OCTET STRING.
+        let scalar: &OctetStringRef = reader.decode()?;
+        if scalar.as_bytes().len() != 32 {
+            return Err(der::ErrorKind::Value {
+                tag: der::Tag::OctetString,
+            }
+            .into());
+        }
+        let _parameters = ContextSpecific::<AnyRef<'_>>::decode_explicit(reader, TagNumber(0))?;
+        // Require the embedded [1] publicKey so p256 always checks public/private consistency.
+        let public_key = ContextSpecific::<BitStringRef<'_>>::decode_explicit(reader, TagNumber(1))?;
+        if public_key.is_none() {
+            return Err(der::ErrorKind::TagUnexpected {
+                expected: Some(der::Tag::ContextSpecific {
+                    constructed: true,
+                    number: TagNumber(1),
+                }),
+                actual: der::Tag::Null,
+            }
+            .into());
+        }
         Ok(())
     })
 }
@@ -328,6 +363,81 @@ mod tests {
         assert!(matches!(
             AppleSigningKey::from_pem(Zeroizing::new(vec![b'A'; MAX_PEM_BYTES + 1])),
             Err(AppleSigningError::KeyTooLarge)
+        ));
+    }
+
+    #[test]
+    fn rejects_missing_embedded_public_key_and_short_scalar() {
+        use der::{Encode, TagMode};
+
+        fn build_pkcs8(ec_private_key_der: &[u8]) -> Vec<u8> {
+            // AlgorithmIdentifier: id-ecPublicKey (1.2.840.10045.2.1), prime256v1 (1.2.840.10045.3.1.7)
+            let alg_id: &[u8] = &[
+                0x30, 0x13, 0x06, 0x07, 0x2a, 0x86, 0x48, 0xce, 0x3d, 0x02, 0x01, 0x06, 0x08, 0x2a, 0x86,
+                0x48, 0xce, 0x3d, 0x03, 0x01, 0x07,
+            ];
+            let mut inner = Vec::new();
+            inner.extend_from_slice(&[0x02, 0x01, 0x00]); // version = 0
+            inner.extend_from_slice(alg_id);
+            let octet = OctetStringRef::new(ec_private_key_der).unwrap_or_else(|_| panic!("octet string"));
+            octet
+                .encode_to_vec(&mut inner)
+                .unwrap_or_else(|_| panic!("encode octet"));
+            let mut out = vec![0x30];
+            encode_len(&mut out, inner.len());
+            out.extend_from_slice(&inner);
+            out
+        }
+
+        fn encode_len(out: &mut Vec<u8>, len: usize) {
+            if len < 0x80 {
+                out.push(len as u8);
+            } else {
+                out.push(0x81);
+                out.push(len as u8);
+            }
+        }
+
+        fn build_ec_private_key(scalar: &[u8], pub_bytes: Option<&[u8]>) -> Vec<u8> {
+            let mut body = vec![0x02, 0x01, 0x01]; // version = 1
+            let octet = OctetStringRef::new(scalar).unwrap_or_else(|_| panic!("scalar"));
+            body.extend_from_slice(&octet.to_der().unwrap_or_else(|_| panic!("encode scalar")));
+            if let Some(pub_point) = pub_bytes {
+                let bits = BitStringRef::from_bytes(pub_point).unwrap_or_else(|_| panic!("bit string"));
+                let tagged = ContextSpecific {
+                    tag_number: TagNumber(1),
+                    tag_mode: TagMode::Explicit,
+                    value: bits,
+                };
+                body.extend_from_slice(&tagged.to_der().unwrap_or_else(|_| panic!("encode pub")));
+            }
+            let mut seq = vec![0x30];
+            encode_len(&mut seq, body.len());
+            seq.extend_from_slice(&body);
+            seq
+        }
+
+        // Valid 32-byte scalar (value 1) with matching uncompressed generator point works.
+        let mut scalar_32 = [0u8; 32];
+        scalar_32[31] = 1;
+        let sk = p256::SecretKey::from_bytes(&scalar_32.into()).unwrap_or_else(|_| panic!("secret key"));
+        let pub_uncompressed = sk.public_key().to_sec1_bytes();
+
+        let valid_pkcs8 = build_pkcs8(&build_ec_private_key(&scalar_32, Some(&pub_uncompressed)));
+        assert!(AppleSigningKey::from_pem(pem(&valid_pkcs8)).is_ok());
+
+        // Omitting the embedded [1] publicKey must be rejected.
+        let missing_pub = build_pkcs8(&build_ec_private_key(&scalar_32, None));
+        assert!(matches!(
+            AppleSigningKey::from_pem(pem(&missing_pub)),
+            Err(AppleSigningError::InvalidKey)
+        ));
+
+        // Undersized 31-byte privateKey scalar must be rejected even with matching publicKey.
+        let short_scalar = build_pkcs8(&build_ec_private_key(&scalar_32[1..], Some(&pub_uncompressed)));
+        assert!(matches!(
+            AppleSigningKey::from_pem(pem(&short_scalar)),
+            Err(AppleSigningError::InvalidKey)
         ));
     }
 }

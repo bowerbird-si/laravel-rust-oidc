@@ -156,6 +156,19 @@ impl JwkSet {
             })
             .collect()
     }
+
+    #[cfg(feature = "apple")]
+    #[must_use]
+    pub(crate) fn canonical_rsa_verification_keys(&self) -> Vec<VerificationKey> {
+        self.keys
+            .iter()
+            .filter_map(|jwk| {
+                let mut key = VerificationKey::from_jwk_canonical_rsa(jwk).ok()?;
+                key.from_jwks = true;
+                Some(key)
+            })
+            .collect()
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -231,6 +244,15 @@ impl VerificationKey {
 
     /// Parses a [`Jwk`] into a [`VerificationKey`], enforcing signature-only use and asymmetric types.
     pub fn from_jwk(jwk: &Jwk) -> Result<Self> {
+        Self::from_jwk_inner(jwk, false)
+    }
+
+    #[cfg(feature = "apple")]
+    pub(crate) fn from_jwk_canonical_rsa(jwk: &Jwk) -> Result<Self> {
+        Self::from_jwk_inner(jwk, true)
+    }
+
+    fn from_jwk_inner(jwk: &Jwk, canonical_rsa: bool) -> Result<Self> {
         if let Some(ref key_use) = jwk.key_use
             && key_use != "sig"
         {
@@ -252,8 +274,17 @@ impl VerificationKey {
 
         let material = match jwk.kty.as_str() {
             "RSA" => {
-                let n = decode_jwk_uint(jwk.n.as_deref(), "n")?;
-                let e = decode_jwk_uint(jwk.e.as_deref(), "e")?;
+                let (n, e) = if canonical_rsa {
+                    (
+                        decode_jwk_uint(jwk.n.as_deref(), "n")?,
+                        decode_jwk_uint(jwk.e.as_deref(), "e")?,
+                    )
+                } else {
+                    (
+                        decode_jwk_component(jwk.n.as_deref(), "n")?,
+                        decode_jwk_component(jwk.e.as_deref(), "e")?,
+                    )
+                };
                 let (n, e) = normalize_rsa_components(&n, &e)?;
                 KeyMaterial::Rsa {
                     n,
@@ -784,6 +815,24 @@ mod tests {
         let mut huge = vec![0u8; 1025];
         huge[0] = 1;
         assert!(normalize_rsa_components(&huge, &[3]).is_err());
+
+        // Generic OIDC JWK loading preserves leading-zero RSA normalization.
+        use base64::{Engine as _, engine::general_purpose::URL_SAFE_NO_PAD};
+        let jwk = super::Jwk {
+            kty: "RSA".to_owned(),
+            kid: Some("padded".to_owned()),
+            key_use: Some("sig".to_owned()),
+            key_ops: None,
+            alg: Some("RS256".to_owned()),
+            n: Some(URL_SAFE_NO_PAD.encode(&padded)),
+            e: Some(URL_SAFE_NO_PAD.encode([0, 1, 0, 1])),
+            crv: None,
+            x: None,
+            y: None,
+        };
+        assert!(VerificationKey::from_jwk(&jwk).is_ok());
+        #[cfg(feature = "apple")]
+        assert!(VerificationKey::from_jwk_canonical_rsa(&jwk).is_err());
     }
 
     #[tokio::test]

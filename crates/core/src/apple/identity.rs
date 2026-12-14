@@ -320,7 +320,7 @@ fn eligible_keys(jwks: &JwkSet) -> Result<Vec<VerificationKey>> {
     if jwks.keys.len() > MAX_JWKS_KEYS {
         return Err(OidcError::JwksFailed("Apple JWKS has too many keys".to_owned()));
     }
-    let mut keys = jwks.verification_keys();
+    let mut keys = jwks.canonical_rsa_verification_keys();
     keys.retain(|key| key.kid().is_some_and(|kid| !kid.trim().is_empty()) && key.is_compatible_with(Rs256));
     Ok(keys)
 }
