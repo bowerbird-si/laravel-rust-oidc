@@ -30,6 +30,8 @@
 #![deny(missing_docs)]
 
 pub mod algorithm;
+#[cfg(feature = "apple")]
+pub mod apple;
 pub mod client;
 pub mod discovery;
 pub mod error;

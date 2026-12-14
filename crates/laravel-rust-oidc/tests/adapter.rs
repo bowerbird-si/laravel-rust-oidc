@@ -125,3 +125,42 @@ fn adapter_maps_php_provider_metadata_fixture_config_keys() {
     assert_eq!(cfg.scopes, vec!["openid", "email", "profile"]);
     assert!(cfg.jwt_public_key.is_some());
 }
+
+#[cfg(feature = "apple")]
+#[test]
+fn apple_provider_discovers_and_validates_native_verifier_config() {
+    use laravel_rust_oidc::{AppleConfig, AppleServiceProvider};
+
+    let mut config = Config::default();
+    let env = Env::from_iter([
+        ("APPLE_CLIENT_IDS", "com.example.ios, com.example.web"),
+        ("APPLE_CLOCK_SKEW_SECONDS", "90"),
+    ]);
+    AppleServiceProvider.config(&mut config, &env);
+    let section = config.section::<AppleConfig>();
+    assert_eq!(section.clock_skew_seconds, 90);
+    assert!(section.to_identity_policy().is_ok());
+
+    for (ids, skew) in [("", "60"), ("com.example.ios", "301"), ("com.example.ios", "bad")] {
+        let env = Env::from_iter([("APPLE_CLIENT_IDS", ids), ("APPLE_CLOCK_SKEW_SECONDS", skew)]);
+        assert!(AppleConfig::from_env(&env).to_identity_policy().is_err());
+    }
+}
+
+#[cfg(feature = "apple")]
+#[tokio::test]
+async fn apple_provider_boots_and_shares_one_verifier() {
+    use laravel::foundation::Application;
+    use laravel_rust_oidc::AppleServiceProvider;
+    use laravel_rust_oidc::apple::AppleIdentityVerifier;
+
+    let app = Application::configure()
+        .replace_env(Env::from_iter([("APPLE_CLIENT_IDS", "com.example.ios")]))
+        .with_providers(|providers| {
+            providers.add(AppleServiceProvider);
+        })
+        .create();
+    let first = app.resolve::<AppleIdentityVerifier>().await;
+    let second = app.resolve::<AppleIdentityVerifier>().await;
+    assert!(std::ptr::eq(&*first, &*second));
+}

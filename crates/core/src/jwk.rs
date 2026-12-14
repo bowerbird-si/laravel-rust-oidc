@@ -105,6 +105,27 @@ impl JwkSet {
     pub fn from_json_bytes(bytes: &[u8]) -> Result<Self> {
         let raw: RawJwkSet = serde_json::from_slice(bytes)
             .map_err(|err| OidcError::JwksFailed(format!("invalid JWKS JSON: {err}")))?;
+        Self::from_raw(raw)
+    }
+
+    #[cfg(feature = "apple")]
+    pub(crate) fn from_strict_json_bytes(bytes: &[u8]) -> Result<Self> {
+        let map = crate::strict_json::parse_object(bytes).map_err(OidcError::JwksFailed)?;
+        let mut raw: RawJwkSet = serde_json::from_value(Value::Object(map))
+            .map_err(|_| OidcError::JwksFailed("invalid JWKS structure".to_owned()))?;
+        // JWK metadata is optional, but explicit null values are not valid metadata.
+        for key in &mut raw.keys {
+            if ["use", "key_ops", "alg"]
+                .iter()
+                .any(|name| key.get(name).is_some_and(Value::is_null))
+            {
+                *key = Value::Null;
+            }
+        }
+        Self::from_raw(raw)
+    }
+
+    fn from_raw(raw: RawJwkSet) -> Result<Self> {
         if raw.keys.len() > MAX_JWKS_KEYS {
             return Err(OidcError::JwksFailed(format!(
                 "JWKS contains {} keys, exceeding maximum of {MAX_JWKS_KEYS}",

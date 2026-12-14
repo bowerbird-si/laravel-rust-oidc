@@ -17,6 +17,7 @@ Community package, not affiliated with Laravel.
 | If you want to… | Read |
 | --- | --- |
 | Follow complete patterns for sessions, role claims, logout, non-RS256 keys, and offline tests | [Cookbook](cookbook.md) |
+| Generate Apple client secrets and verify native identity tokens | [Sign in with Apple](apple.md) |
 | Review algorithm pinning, JWKS and HTTP limits, secret redaction, and app obligations | [Security](security.md) |
 | Diagnose `OidcError` variants, trailing-slash issuer mismatches, key rotation, and cookies | [Troubleshooting](troubleshooting.md) |
 

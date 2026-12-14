@@ -16,21 +16,21 @@ Both crates enforce `#![forbid(unsafe_code)]` and use `ring` + `rustls` with `we
 Add the Laravel adapter from crates.io:
 
 ```sh
-cargo add laravel-rust-oidc@0.2
+cargo add laravel-rust-oidc@0.3
 ```
 
 Or add it to `Cargo.toml`:
 
 ```toml
 [dependencies]
-laravel-rust-oidc = "0.2"
+laravel-rust-oidc = "0.3"
 ```
 
 For the framework-free core client only:
 
 ```toml
 [dependencies]
-laravel-rust-oidc-core = "0.2"
+laravel-rust-oidc-core = "0.3"
 ```
 
 ## Configure Laravel for Rust
@@ -157,3 +157,5 @@ If your identity provider does not serve `.well-known/openid-configuration`, dis
 - Review algorithm pinning, JWKS limits, and application obligations in [Security](security.md).
 - Diagnose `OidcError` variants and provider quirks in [Troubleshooting](troubleshooting.md).
 - Map PHP `kovah/laravel-socialite-oidc` and BookStack calls in [Migrating from PHP](migrating-from-php.md).
+
+For native Apple sign-in, see the [Sign in with Apple guide](apple.md).

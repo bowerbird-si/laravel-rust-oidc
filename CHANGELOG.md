@@ -6,6 +6,23 @@ versioning rules: while the version is `0.x`, a minor release may break, a patch
 
 ## [Unreleased]
 
+## [0.3.0] - 2026-12-14
+
+### Added
+
+- Opt-in `apple` feature on both crates. Sign ES256 client secrets from Apple P-256 PKCS#8 keys
+  and verify native identity tokens against Apple's cached JWKS or an offline key set.
+- `AppleConfig` and `AppleServiceProvider` for sharing the native verifier in the Laravel container.
+
+### Changed
+
+- Package kit updated to v0.3.21.
+
+### Upgrade from 0.2
+
+Set your `laravel-rust-oidc` or `laravel-rust-oidc-core` dependency to `"0.3"`. For Apple
+support, add `features = ["apple"]` and follow the [Sign in with Apple guide](docs/apple.md).
+
 ## [0.2.1] - 2026-12-12
 
 ### Fixed

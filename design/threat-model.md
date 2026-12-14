@@ -299,3 +299,27 @@ Run one with `cargo +nightly fuzz run <target> -- -max_total_time=60` from the r
   provider before treating an email as proof of ownership.
 - Keep `allow_insecure_http_for_testing` off outside tests.
 - Treat static PEM certificates as plain key containers: they are not chain-validated.
+
+## Sign in with Apple
+
+The optional Apple APIs introduce two separate trust boundaries. The application supplies the
+long-lived Apple `.p8` key from secret storage to mint client credentials. An untrusted client
+supplies a native identity token, which must verify against Apple's public signing keys.
+
+| Threat | Control |
+| --- | --- |
+| Malformed, mismatched, or exposed private key | `apple/client_secret.rs` limits PEM to 4 KiB, decodes into zeroizing storage, validates a single PKCS#8 envelope and lets ring check the named P-256 curve and key consistency. The PEM, DER and final JWT use zeroizing buffers. The parsed ring key is local to each signing operation. The API redacts both secrets in `Debug` and `Display`. |
+| Overlong or incorrectly encoded client credentials | The signer requires the Team ID, key ID and client ID, checks lifetime arithmetic and caps TTL at 15,777,000 seconds. The crypto routine emits the 64-byte P1363 ES256 signature required by JWS. |
+| SSRF, key injection, and signature confusion | The verifier pins the URL to `https://appleid.apple.com/auth/keys`. The default transport authenticates TLS and disables redirects. No token claim or JOSE field supplies a destination. The same strict JWT parser rejects key headers, unsupported critical headers and duplicate JSON names. The verifier accepts RS256 and ES256 only and requires a matching non-empty `kid` on an eligible public signing key. |
+| Key rotation and request amplification | The JWKS parser applies duplicate-key, nesting, byte and key-count bounds. The single-flight cache expires after one hour. Unknown IDs can trigger one fetch per verification after a 30-second cooldown. Failed and cancelled requests count towards the cooldown. Verification fails closed with expired keys when refresh fails. |
+| Cross-client tokens, stale tokens and replay | Signature verification precedes claim interpretation. The verifier checks the exact Apple issuer, the allowlisted single audience, and integer `exp` and `iat` with bounded skew. A supplied nonce is required and compared with `subtle`. The hashed policy compares the signed claim with the lowercase SHA-256 hex of the raw nonce. Applications must bind the nonce to a login attempt and consume it once. |
+| Claim coercion | Subjects are nonblank strings. Email verification and private-relay flags accept only JSON booleans or lowercase boolean strings. Optional typed claims with incorrect types are rejected. |
+
+The default transport trusts the WebPKI roots and the system's network routing. A custom transport
+and an offline JWKS snapshot are trusted inputs. The caller must protect the snapshot and obtain
+it from Apple. Callers must also protect any secret copies created outside the package, including
+copies made when constructing OAuth requests.
+
+The Apple module tests fixed-width signature output, key and TTL rejection, and single-refresh
+rotation. `crates/core/tests/apple.rs` covers both allowed algorithms, typed claim validation,
+session nonce matching, strict JOSE inputs, and the pinned transport boundary.

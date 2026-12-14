@@ -35,6 +35,29 @@ Every `OidcClient` verifies ID tokens and signed UserInfo JWTs exclusively again
 - **Static certificates are key containers:** a `CERTIFICATE` PEM is used only for its public key; its chain and validity dates are not checked.
 - **Validate `post_logout_redirect_uri`:** Pass only application-controlled URLs to `logout_url`, never unvalidated query parameters from incoming requests.
 
+## Sign in with Apple
+
+- The signer accepts a single unencrypted P-256 PKCS#8 `.p8` key, up to 4 KiB of PEM. It
+  checks that the key's public point matches the private scalar. Owned PEM, DER, and client-secret
+  JWT buffers are zeroized on drop. Formatting the key or JWT produces a redacted value.
+- Client secrets use ES256 with 64-byte IEEE P1363 signatures (`r || s`). Lifetime is limited to
+  1 through 15,777,000 seconds. Use a short lifetime and keep the `.p8` in server-side secret storage.
+- Identity tokens accept RS256 and ES256 and require an exact `kid` match with a compatible JWK.
+  If a JWK advertises `use`, it must be `sig`. The JOSE header cannot select a key URL or embed a
+  verification key. The parser rejects symmetric and unsigned tokens and duplicate JSON members.
+- The async verifier uses the fixed Apple HTTPS JWKS URL with certificate validation and redirects
+  disabled by the default transport. The body limit is 1 MiB and the key limit is 64. Fresh keys
+  are cached for an hour. At most one fetch can run per verifier, attempts have a 30-second
+  cooldown, and a known key with a failed signature does not trigger rotation. Custom transports
+  must preserve TLS validation and the no-redirect policy.
+- Signed claims must contain the exact Apple issuer, a configured single audience, a nonblank
+  subject, and valid integer `iat` and `exp` timestamps. The expiration boundary is strict after
+  applying the configured skew (60 seconds by default, up to 300). The two optional email flags
+  accept JSON booleans and the lowercase strings `"true"` or `"false"`.
+- When supplied, both nonce policies require the signed claim and compare its bytes in constant
+  time for equal lengths. The application generates and consumes the nonce for each session.
+  A signed `nonce_supported: false` does not bypass a requested nonce check.
+
 ## Reporting vulnerabilities
 
 See the repository [security policy](../SECURITY.md) for how to report a vulnerability privately, and [design/threat-model.md](../design/threat-model.md) for the full threat analysis.

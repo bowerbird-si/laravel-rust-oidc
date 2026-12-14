@@ -4,7 +4,7 @@
 //! Community package, not affiliated with Laravel.
 //!
 //! Framework-free OIDC logic lives in [`laravel_rust_oidc_core`] and is re-exported here alongside
-//! [`OidcConfig`] and [`OidcServiceProvider`] for Laravel for Rust `0.2`.
+//! [`OidcConfig`] and [`OidcServiceProvider`] for Laravel for Rust `0.3`.
 //!
 //! ```
 //! use laravel_rust_oidc::{SigningAlgorithm, pkce_s256_challenge};
@@ -18,9 +18,13 @@
 #![forbid(unsafe_code)]
 #![deny(missing_docs)]
 
+#[cfg(feature = "apple")]
+mod apple_adapter;
 pub mod config;
 pub mod provider;
 
+#[cfg(feature = "apple")]
+pub use apple_adapter::{AppleConfig, AppleServiceProvider};
 pub use config::OidcConfig;
 pub use laravel_rust_oidc_core as core;
 pub use laravel_rust_oidc_core::*;

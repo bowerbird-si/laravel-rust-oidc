@@ -121,7 +121,7 @@ id = "mandatory-jwt-verification"
 upstream = "Provider::$verifyJwt = false / verify_jwt config bypass to unsigned base64 decoding"
 status = "diverged"
 core = true
-reason = "Security hardening: Rust always requires cryptographic signature verification against pinned asymmetric algorithms and never falls back to unverified base64 payload decoding. It also rejects embedded-key headers (`jwk`, `jku`, `x5u`, `x5c`), `crit`, duplicate JSON members, parameterized `id-RSASSA-PSS` SPKI keys, and any explicit ID-token `typ` other than generic `JWT`/`application/jwt`, which firebase/php-jwt accepts."
+reason = "Security hardening: Rust always requires cryptographic signature verification against pinned asymmetric algorithms and never falls back to unverified base64 payload decoding. It also rejects embedded-key headers (`jwk`, `jku`, `x5u`, `x5c`), `crit`, duplicate JSON members, parameterized `id-RSASSA-PSS` SPKI keys, and any explicit ID-token `typ` other than generic `JWT`/`application/jwt`."
 tests = [
   "crates/core/tests/security_and_protocol.rs::rejects_alg_none_all_cases_hs_key_confusion_unpinned_alg_crit_and_header_injection",
   "crates/core/tests/hardening.rs::embedded_key_and_certificate_headers_are_rejected",
@@ -186,7 +186,7 @@ id = "laravel-service-provider-and-config"
 upstream = "OIDCExtendSocialite::handle() and Provider::additionalConfigKeys()"
 status = "diverged"
 core = false
-reason = "Native Laravel for Rust 0.2 integration: registers `OidcConfig` (`#[derive(Section)]`) and a singleton `OidcClient` via `OidcServiceProvider`, returning explicit `AuthorizationState` values instead of mutating a global Socialite session. A saved state without the PKCE verifier fails with `InvalidState` before the token request (PHP sends an empty verifier)."
+reason = "Native Laravel for Rust 0.3 integration: registers `OidcConfig` (`#[derive(Section)]`) and a singleton `OidcClient` via `OidcServiceProvider`, returning explicit `AuthorizationState` values instead of mutating a global Socialite session. A saved state without the PKCE verifier fails with `InvalidState` before the token request."
 tests = [
   "crates/laravel-rust-oidc/tests/adapter.rs::oidc_config_loads_kovah_and_bookstack_env_vars_and_redacts_secret",
   "crates/laravel-rust-oidc/tests/adapter.rs::oidc_config_accepts_bookstack_env_aliases_and_rejects_disallowed_algorithms",

@@ -8,13 +8,13 @@ Rust port of [`kovah/laravel-socialite-oidc`](https://github.com/Kovah/laravel-s
 
 It aims to produce the same behaviour as the PHP package on Laravel for Rust, with mandatory cryptographic verification, and is tested against fixtures that PHP itself generates.
 
-**Status:** `0.2.0` (`alpha`).
+**Status:** `0.3.0` (`alpha`).
 
 ## Quick start
 
 ```toml
 [dependencies]
-laravel-rust-oidc = "0.2"
+laravel-rust-oidc = "0.3"
 ```
 
 ```rust
@@ -83,16 +83,30 @@ Every ability is listed in [`parity.toml`](https://github.com/bowerbird-si/larav
 
 Every deliberate difference from `kovah/laravel-socialite-oidc` is listed here and in `parity.toml`:
 
-- **Mandatory JWT signature verification (`mandatory-jwt-verification`):** PHP defaults `verify_jwt` to `false` and decodes base64 payloads without verifying signatures. Rust always verifies the JWS signature against pinned asymmetric algorithms (`RS256` default; opt-in `RS384`, `RS512`, `PS256`, `PS384`, `PS512`, `ES256`, `ES384`, `EdDSA`) and rejects `alg: "none"`, `HS*`, any `crit`, embedded `jwk`/`jku`/`x5u`/`x5c` headers, duplicate JSON members, and any explicit `typ` other than generic `JWT`/`application/jwt`.
-- **Strict issuer and claim checks (`strict-issuer-and-claim-validation`):** PHP does not check the issuer, audience, `azp`, or `token_type`, and accepts `http://` URLs. Rust requires the discovery `issuer` and the ID token `iss` to equal `OIDC_BASE_URL` exactly, trailing slash included (set it to the provider's published issuer), requires a single audience matching `client_id` by default (or explicit `trusted_audiences` plus `azp == client_id`), requires `exp` and `iat`, requires `token_type: Bearer` (case-insensitive), and requires `https://` for every endpoint.
-- **Token endpoint authentication default (`token-exchange`):** PHP Socialite defaults to `client_secret_post` (form body). Rust defaults to RFC 6749 §2.3.1 `client_secret_basic` (matching BookStack) and supports `client_secret_post` via `TokenEndpointAuthMethod::ClientSecretPost` or `OIDC_TOKEN_AUTH_METHOD=client_secret_post`.
-- **Reserved authorization and logout parameters (`reserved-authorization-parameters`):** PHP merges `with()` parameters over the protocol fields. Rust refuses extra parameters or existing endpoint query parameters named `client_id`, `redirect_uri`, `scope`, `response_type`, `state`, `nonce`, `code_challenge`, or `code_challenge_method` (and managed logout parameter names on `end_session_endpoint`), so they cannot switch off PKCE or duplicate protocol fields.
-- **Bearer header for UserInfo (`userinfo-fallback-and-bearer-auth`):** PHP transmits `access_token` in the UserInfo URL query string (`?access_token=`). Rust sends `Authorization: Bearer <access_token>` per RFC 6750 §2.1, requires `application/json` (or `+json`) or signed `application/jwt` content types, enforces `userinfo.sub == id_token.sub` per OIDC Core §5.3.4, merges UserInfo into verified ID token claims while keeping protocol claims, and clears any carried-over `email_verified` flag whenever UserInfo changes `email` without supplying a new verification status.
-- **Laravel for Rust adapter (`laravel-service-provider-and-config`):** PHP extends Socialite via `OIDCExtendSocialite` and writes session keys directly. Rust provides `OidcConfig` (`#[derive(Section)]`) and `OidcServiceProvider` for Laravel for Rust `0.3`, returning explicit `AuthorizationState` values for the application to store in its session. A saved state without the PKCE verifier fails with `InvalidState` before the token request.
+- **Mandatory JWT signature verification (`mandatory-jwt-verification`):** Verifies the JWS signature against pinned asymmetric algorithms (`RS256` default; opt-in `RS384`, `RS512`, `PS256`, `PS384`, `PS512`, `ES256`, `ES384`, `EdDSA`) and rejects `alg: "none"`, `HS*`, any `crit`, embedded `jwk`/`jku`/`x5u`/`x5c` headers, duplicate JSON members, and any explicit `typ` other than generic `JWT`/`application/jwt`.
+- **Strict issuer and claim checks (`strict-issuer-and-claim-validation`):** Requires the discovery `issuer` and the ID token `iss` to equal `OIDC_BASE_URL` exactly, trailing slash included (set it to the provider's published issuer), requires a single audience matching `client_id` by default (or explicit `trusted_audiences` plus `azp == client_id`), requires `exp` and `iat`, requires `token_type: Bearer` (case-insensitive), and requires `https://` for every endpoint.
+- **Token endpoint authentication default (`token-exchange`):** Defaults to RFC 6749 §2.3.1 `client_secret_basic` (matching BookStack) and supports `client_secret_post` via `TokenEndpointAuthMethod::ClientSecretPost` or `OIDC_TOKEN_AUTH_METHOD=client_secret_post`.
+- **Reserved authorization and logout parameters (`reserved-authorization-parameters`):** Refuses extra parameters or existing endpoint query parameters named `client_id`, `redirect_uri`, `scope`, `response_type`, `state`, `nonce`, `code_challenge`, or `code_challenge_method` (and managed logout parameter names on `end_session_endpoint`), so they cannot switch off PKCE or duplicate protocol fields.
+- **Bearer header for UserInfo (`userinfo-fallback-and-bearer-auth`):** Sends `Authorization: Bearer <access_token>` per RFC 6750 §2.1, requires `application/json` (or `+json`) or signed `application/jwt` content types, enforces `userinfo.sub == id_token.sub` per OIDC Core §5.3.4, merges UserInfo into verified ID token claims while keeping protocol claims, and clears any carried-over `email_verified` flag whenever UserInfo changes `email` without supplying a new verification status.
+- **Laravel for Rust adapter (`laravel-service-provider-and-config`):** Provides `OidcConfig` (`#[derive(Section)]`) and `OidcServiceProvider` for Laravel for Rust `0.3`, returning explicit `AuthorizationState` values for the application to store in its session. A saved state without the PKCE verifier fails with `InvalidState` before the token request.
 
 ## Installation and configuration
 
 See the [guide](https://github.com/bowerbird-si/laravel-rust-oidc/blob/main/docs/index.md), including [Getting started](https://github.com/bowerbird-si/laravel-rust-oidc/blob/main/docs/getting-started.md), [Migrating from PHP](https://github.com/bowerbird-si/laravel-rust-oidc/blob/main/docs/migrating-from-php.md), and [Security](https://github.com/bowerbird-si/laravel-rust-oidc/blob/main/docs/security.md).
+
+### Sign in with Apple
+
+Enable the opt-in `apple` feature on either crate to generate ES256 client secrets from Apple's
+`.p8` keys and verify native identity tokens. In Laravel for Rust, register `AppleServiceProvider`
+and configure `APPLE_CLIENT_IDS` to share an Apple JWKS cache across requests.
+
+```toml
+[dependencies]
+laravel-rust-oidc = { version = "0.3", features = ["apple"] }
+```
+
+See the [Sign in with Apple guide](docs/apple.md) for signing, session nonce verification, and
+offline verification.
 
 ## Compatibility
 
@@ -104,7 +118,7 @@ See the [guide](https://github.com/bowerbird-si/laravel-rust-oidc/blob/main/docs
 <!-- /kit:compatibility -->
 
 <!-- kit:counts -->
-59 tests · 24 PHP fixtures · 4 fuzz targets (counted by `kit readme`)
+73 tests · 24 PHP fixtures · 4 fuzz targets (counted by `kit readme`)
 <!-- /kit:counts -->
 
 <!-- kit:related -->

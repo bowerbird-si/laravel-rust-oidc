@@ -46,6 +46,24 @@ pub struct JwtHeader {
     pub typ: Option<String>,
 }
 
+impl JwtHeader {
+    pub(crate) fn validate_id_token_type(&self) -> Result<()> {
+        // Token-substitution defence: allow absent `typ` or explicit generic `JWT` (`application/jwt`),
+        // and reject any other explicit media type (such as `at+jwt`, `logout+jwt`, `secevent+jwt`,
+        // `dpop+jwt`, `oauth-authz-req+jwt`, or custom explicit types).
+        if let Some(typ) = self.typ.as_deref() {
+            let lowered = typ.to_ascii_lowercase();
+            let media = lowered.strip_prefix("application/").unwrap_or(&lowered);
+            if !ACCEPTED_ID_TOKEN_TYPES.contains(&media) {
+                return Err(OidcError::InvalidToken(format!(
+                    "JWT `typ` `{typ}` is not an accepted ID token type"
+                )));
+            }
+        }
+        Ok(())
+    }
+}
+
 /// Audience claim representation (`aud` may be a single string or an array of strings per RFC 7519).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(untagged)]
@@ -235,19 +253,7 @@ pub fn verify_id_token(
     let (header, raw_payload) =
         verify_jws_signature(token, keys, &options.allowed_algorithms, options.max_token_bytes)?;
 
-    // Token-substitution defence: allow absent `typ` or explicit generic `JWT` (`application/jwt`),
-    // and reject any other explicit media type (such as `at+jwt`, `logout+jwt`, `secevent+jwt`,
-    // `dpop+jwt`, `oauth-authz-req+jwt`, or custom explicit types).
-    if let Some(typ) = header.typ.as_deref() {
-        let lowered = typ.to_ascii_lowercase();
-        let media = lowered.strip_prefix("application/").unwrap_or(&lowered);
-        if !ACCEPTED_ID_TOKEN_TYPES.contains(&media) {
-            return Err(OidcError::InvalidToken(format!(
-                "JWT `typ` `{typ}` is not an accepted ID token type"
-            )));
-        }
-    }
-
+    header.validate_id_token_type()?;
     let claims = validate_id_token_claims(raw_payload, header.algorithm, options)?;
     Ok(VerifiedIdToken { header, claims })
 }
@@ -262,6 +268,25 @@ pub fn verify_jws_signature(
     allowed_algorithms: &[SigningAlgorithm],
     max_token_bytes: usize,
 ) -> Result<(JwtHeader, Map<String, Value>)> {
+    let parsed = parse_jws(token, allowed_algorithms, max_token_bytes, false)?;
+    let payload = parsed.verify(keys)?;
+    Ok((parsed.header, payload))
+}
+
+/// A compact JWS with a parsed header and decoded signature. Claims are parsed only after verification.
+pub(crate) struct ParsedJws<'a> {
+    pub(crate) header: JwtHeader,
+    payload_b64: &'a str,
+    signing_input: &'a str,
+    signature: Vec<u8>,
+}
+
+pub(crate) fn parse_jws<'a>(
+    token: &'a str,
+    allowed_algorithms: &[SigningAlgorithm],
+    max_token_bytes: usize,
+    require_jwks_kid: bool,
+) -> Result<ParsedJws<'a>> {
     if allowed_algorithms.is_empty() {
         return Err(OidcError::Configuration(
             "allowed_algorithms must not be empty".to_owned(),
@@ -357,76 +382,92 @@ pub fn verify_jws_signature(
         }
     };
 
-    let signature_bytes = URL_SAFE_NO_PAD
+    if require_jwks_kid {
+        if kid.as_deref().is_none_or(|value| value.trim().is_empty()) {
+            return Err(OidcError::InvalidToken(
+                "JWT requires a non-empty `kid`".to_owned(),
+            ));
+        }
+        if header_obj.contains_key("b64") {
+            return Err(OidcError::DisallowedHeaderParameter("b64"));
+        }
+    }
+
+    let signature = URL_SAFE_NO_PAD
         .decode(sig_b64.as_bytes())
         .map_err(|err| OidcError::InvalidToken(format!("invalid base64url in JWT signature: {err}")))?;
 
-    let signing_input = format!("{header_b64}.{payload_b64}");
-
-    // Select candidate verification keys.
-    let candidates: Vec<&VerificationKey> = if let Some(ref requested_kid) = kid {
-        let matched: Vec<&VerificationKey> = keys
-            .iter()
-            .filter(|k| k.kid() == Some(requested_kid.as_str()))
-            .collect();
-        if matched.is_empty() {
-            // Only fall back to unlabelled static keys (e.g. a configured PEM `jwt_public_key`).
-            // Never fall back to unlabelled remote JWKS keys, so a rotated `kid` always returns
-            // `UnknownKeyId` and triggers rate-limited JWKS refresh recovery.
-            let unlabelled_static: Vec<&VerificationKey> = keys
-                .iter()
-                .filter(|k| !k.is_from_jwks() && k.kid().is_none() && k.is_compatible_with(pinned_alg))
-                .collect();
-            if unlabelled_static.is_empty() {
-                return Err(OidcError::UnknownKeyId(requested_kid.clone()));
-            }
-            unlabelled_static
-        } else {
-            matched
-        }
-    } else {
-        keys.iter().filter(|k| k.is_compatible_with(pinned_alg)).collect()
-    };
-
-    if candidates.is_empty() {
-        return Err(OidcError::InvalidSignature(format!(
-            "no verification key available for algorithm `{pinned_alg}`"
-        )));
-    }
-
-    let mut verified = false;
-    for key in candidates {
-        if key.is_compatible_with(pinned_alg)
-            && key
-                .verify(pinned_alg, signing_input.as_bytes(), &signature_bytes)
-                .is_ok()
-        {
-            verified = true;
-            break;
-        }
-    }
-
-    if !verified {
-        return Err(OidcError::InvalidSignature(
-            "JWT signature did not match any eligible verification key".to_owned(),
-        ));
-    }
-
-    // Only parse the payload AFTER cryptographic signature verification succeeds.
-    let payload_bytes = URL_SAFE_NO_PAD
-        .decode(payload_b64.as_bytes())
-        .map_err(|err| OidcError::InvalidToken(format!("invalid base64url in JWT payload: {err}")))?;
-    let payload_obj = strict_json::parse_object(&payload_bytes)
-        .map_err(|err| OidcError::InvalidToken(format!("invalid JWT payload JSON: {err}")))?;
-
-    Ok((
-        JwtHeader {
+    Ok(ParsedJws {
+        header: JwtHeader {
             algorithm: pinned_alg,
             kid,
             typ,
         },
-        payload_obj,
-    ))
+        payload_b64,
+        signing_input: &token[..token.len() - sig_b64.len() - 1],
+        signature,
+    })
+}
+
+impl ParsedJws<'_> {
+    pub(crate) fn verify(&self, keys: &[VerificationKey]) -> Result<Map<String, Value>> {
+        let pinned_alg = self.header.algorithm;
+        // Select candidate verification keys.
+        let candidates: Vec<&VerificationKey> = if let Some(ref requested_kid) = self.header.kid {
+            let matched: Vec<&VerificationKey> = keys
+                .iter()
+                .filter(|k| k.kid() == Some(requested_kid.as_str()))
+                .collect();
+            if matched.is_empty() {
+                // Only fall back to unlabelled static keys (e.g. a configured PEM `jwt_public_key`).
+                // Never fall back to unlabelled remote JWKS keys, so a rotated `kid` always returns
+                // `UnknownKeyId` and triggers rate-limited JWKS refresh recovery.
+                let unlabelled_static: Vec<&VerificationKey> = keys
+                    .iter()
+                    .filter(|k| !k.is_from_jwks() && k.kid().is_none() && k.is_compatible_with(pinned_alg))
+                    .collect();
+                if unlabelled_static.is_empty() {
+                    return Err(OidcError::UnknownKeyId(requested_kid.clone()));
+                }
+                unlabelled_static
+            } else {
+                matched
+            }
+        } else {
+            keys.iter().filter(|k| k.is_compatible_with(pinned_alg)).collect()
+        };
+
+        if candidates.is_empty() {
+            return Err(OidcError::InvalidSignature(format!(
+                "no verification key available for algorithm `{pinned_alg}`"
+            )));
+        }
+
+        let mut verified = false;
+        for key in candidates {
+            if key.is_compatible_with(pinned_alg)
+                && key
+                    .verify(pinned_alg, self.signing_input.as_bytes(), &self.signature)
+                    .is_ok()
+            {
+                verified = true;
+                break;
+            }
+        }
+
+        if !verified {
+            return Err(OidcError::InvalidSignature(
+                "JWT signature did not match any eligible verification key".to_owned(),
+            ));
+        }
+
+        // Only parse the payload AFTER cryptographic signature verification succeeds.
+        let payload_bytes = URL_SAFE_NO_PAD
+            .decode(self.payload_b64.as_bytes())
+            .map_err(|err| OidcError::InvalidToken(format!("invalid base64url in JWT payload: {err}")))?;
+        strict_json::parse_object(&payload_bytes)
+            .map_err(|err| OidcError::InvalidToken(format!("invalid JWT payload JSON: {err}")))
+    }
 }
 
 fn validate_id_token_claims(
