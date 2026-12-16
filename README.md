@@ -123,6 +123,9 @@ offline verification.
 <!-- /kit:counts -->
 
 <!-- kit:related -->
+## Related packages
+
+- [`laravel-go-oidc`](https://github.com/bowerbird-si/laravel-go-oidc): the Go version of this package.
 <!-- /kit:related -->
 
 ## Contributing
