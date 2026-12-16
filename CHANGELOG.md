@@ -6,6 +6,12 @@ versioning rules: while the version is `0.x`, a minor release may break, a patch
 
 ## [Unreleased]
 
+## [0.3.1] - 2026-12-16
+
+### Changed
+
+- Reworded JWT verification and UserInfo notes in `parity.toml` and `design/SPEC.md` to describe Rust behaviour neutrally.
+
 ## [0.3.0] - 2026-12-14
 
 ### Added

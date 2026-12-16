@@ -14,7 +14,7 @@ The workspace splits into two crates:
 ## Security and cryptographic invariants
 
 1. **Pure-Rust TLS and cryptography:** Outbound HTTPS uses `reqwest` + `rustls` (`ring` crypto provider + `webpki-roots`), with no OpenSSL dependency.
-2. **Mandatory signature verification:** Every ID token (and signed UserInfo JWT) undergoes full cryptographic signature verification. There is no `verify_jwt = false` bypass to unverified base64 decoding.
+2. **Mandatory signature verification:** Every ID token (and signed UserInfo JWT) undergoes full cryptographic signature verification.
 3. **Strict algorithm pinning:** Each client configures an explicit `allowed_algorithms` set, defaulting to `[SigningAlgorithm::Rs256]`. Supported asymmetric algorithms are `RS256`, `RS384`, `RS512`, `PS256`, `PS384`, `PS512`, `ES256`, `ES384`, and `EdDSA` (Ed25519). The verifier never derives the verification algorithm from an unverified JWT header.
 4. **Algorithm and header confusion prevention:** The verifier unconditionally rejects:
    - `alg: "none"` (in any case) or missing/empty `alg`,
@@ -54,7 +54,7 @@ The workspace splits into two crates:
 
 ## Intentional differences from `kovah/laravel-socialite-oidc`
 
-1. **Mandatory JWT signature verification:** PHP defaults `verify_jwt` to `false` and falls back to unsigned base64 payload decoding. Rust always verifies signatures against pinned algorithms and configured/discovered keys.
+1. **Mandatory JWT signature verification:** ID tokens are always signature-verified against pinned algorithms and configured or discovered keys.
 2. **Bearer header for UserInfo:** PHP sends `access_token` in the UserInfo URL query string (`?access_token=...`), which risks leaking tokens into logs and proxies. Rust sends `Authorization: Bearer <access_token>` per RFC 6750 §2.1 and OIDC Core §5.3.1.
 3. **Strict OIDC Core 1.0 claim and discovery checks:** Rust enforces exact discovery issuer matching, `iss`/`aud`/`azp`/`exp`/`nbf`/`iat`/`sub` validation, constant-time `state`/`nonce` checks, `userinfo.sub == id_token.sub`, and HTTPS-by-default endpoint validation.
 4. **Reserved authorization parameters:** PHP's `array_merge` lets `with()` override `state`, `nonce` and the PKCE fields; Rust rejects those keys.

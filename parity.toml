@@ -121,7 +121,7 @@ id = "mandatory-jwt-verification"
 upstream = "Provider::$verifyJwt / verify_jwt"
 status = "diverged"
 core = true
-reason = "Security hardening: Rust always requires cryptographic signature verification against pinned asymmetric algorithms and never falls back to unverified base64 payload decoding. It also rejects embedded-key headers (`jwk`, `jku`, `x5u`, `x5c`), `crit`, duplicate JSON members, parameterized `id-RSASSA-PSS` SPKI keys, and any explicit ID-token `typ` other than generic `JWT`/`application/jwt`."
+reason = "ID tokens are always signature-verified against pinned asymmetric algorithms. Embedded-key headers (`jwk`, `jku`, `x5u`, `x5c`), `crit`, duplicate JSON members, parameterized `id-RSASSA-PSS` SPKI keys, and explicit ID-token `typ` values other than `JWT`/`application/jwt` are rejected."
 tests = [
   "crates/core/tests/security_and_protocol.rs::rejects_alg_none_all_cases_hs_key_confusion_unpinned_alg_crit_and_header_injection",
   "crates/core/tests/hardening.rs::embedded_key_and_certificate_headers_are_rejected",
@@ -159,7 +159,7 @@ id = "userinfo-fallback-and-bearer-auth"
 upstream = "Provider::getUserByToken() and email-missing UserInfo fallback"
 status = "diverged"
 core = true
-reason = "Security hardening: Rust transmits the access token in the `Authorization: Bearer` header per RFC 6750 §2.1 instead of `?access_token=` in the query string, requires `application/json` (or `+json`) or signed `application/jwt` content types, enforces `userinfo.sub == id_token.sub` per OIDC Core §5.3.4, merges UserInfo into verified ID token claims while preserving protocol claims, and clears `email_verified` whenever UserInfo changes `email` without supplying a new verification status."
+reason = "Transmits the access token in the `Authorization: Bearer` header per RFC 6750 §2.1, requires `application/json` (or `+json`) or signed `application/jwt` content types, enforces `userinfo.sub == id_token.sub` per OIDC Core §5.3.4, merges UserInfo into verified ID token claims while preserving protocol claims, and clears `email_verified` whenever UserInfo changes `email` without supplying a new verification status."
 tests = [
   "crates/core/tests/conformance.rs::conformance_user_group",
   "conformance/cases/user.json#callback-userinfo-fallback-for-missing-email",
