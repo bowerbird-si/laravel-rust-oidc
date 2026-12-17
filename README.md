@@ -14,7 +14,7 @@ It aims to produce the same behaviour as the PHP package on Laravel for Rust, wi
 
 ```toml
 [dependencies]
-laravel-rust-oidc = "0.3"
+laravel-rust-oidc = "0.4"
 ```
 
 ```rust
@@ -103,7 +103,7 @@ and configure `APPLE_CLIENT_IDS` to share an Apple JWKS cache across requests.
 
 ```toml
 [dependencies]
-laravel-rust-oidc = { version = "0.3", features = ["apple"] }
+laravel-rust-oidc = { version = "0.4", features = ["apple"] }
 ```
 
 See the [Sign in with Apple guide](docs/apple.md) for signing, session nonce verification, and
@@ -115,7 +115,7 @@ offline verification.
 | Crate | Framework | Lowest supported | Latest tested | MSRV |
 | --- | --- | --- | --- | --- |
 | `laravel-rust-oidc-core` | none | — | — | 1.99 |
-| `laravel-rust-oidc` | `laravel-rust` 0.3 | 0.3.0 | 0.3.0 | 1.99 |
+| `laravel-rust-oidc` | `laravel-rust` 0.4 | 0.4.0 | 0.4.0 | 1.99 |
 <!-- /kit:compatibility -->
 
 <!-- kit:counts -->
