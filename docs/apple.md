@@ -5,7 +5,7 @@ Enable the `apple` feature to generate an OAuth client secret and verify native
 
 ```toml
 [dependencies]
-laravel-rust-oidc = { version = "0.3", features = ["apple"] }
+laravel-rust-oidc = { version = "0.5", features = ["apple"] }
 ```
 
 For a project without Laravel, enable `apple` on `laravel-rust-oidc-core` instead.

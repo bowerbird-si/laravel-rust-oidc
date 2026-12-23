@@ -1,20 +1,20 @@
 # laravel-rust-oidc
 
 <!-- kit:badges -->
-[![CI](https://img.shields.io/github/actions/workflow/status/bowerbird-si/laravel-rust-oidc/ci.yml?branch=main&style=flat&logo=githubactions&logoColor=white&label=CI)](https://github.com/bowerbird-si/laravel-rust-oidc/actions/workflows/ci.yml) [![status: alpha](https://img.shields.io/badge/status-alpha-orange?style=flat)](#status-and-licence) [![crates.io](https://img.shields.io/crates/v/laravel-rust-oidc?style=flat&logo=rust&label=crates.io)](https://crates.io/crates/laravel-rust-oidc) [![docs.rs](https://img.shields.io/docsrs/laravel-rust-oidc?style=flat&logo=docsdotrs&label=docs.rs)](https://docs.rs/laravel-rust-oidc) [![PHP parity: full](https://img.shields.io/badge/parity-full%20%C2%B7%2024%20fixtures-brightgreen?style=flat&logo=php)](#php-parity) [![MSRV 1.99](https://img.shields.io/badge/MSRV-1.99-blue?style=flat&logo=rust)](#compatibility) [![Licence: MIT](https://img.shields.io/badge/licence-MIT-blue?style=flat)](LICENSE)
+[![CI](https://img.shields.io/github/actions/workflow/status/bowerbird-si/laravel-rust-oidc/ci.yml?branch=main&style=flat&logo=githubactions&logoColor=white&label=CI)](https://github.com/bowerbird-si/laravel-rust-oidc/actions/workflows/ci.yml) [![status: alpha](https://img.shields.io/badge/status-alpha-orange?style=flat)](#status-and-licence) [![crates.io](https://img.shields.io/crates/v/laravel-rust-oidc?style=flat&logo=rust&label=crates.io)](https://crates.io/crates/laravel-rust-oidc) [![docs.rs](https://img.shields.io/docsrs/laravel-rust-oidc?style=flat&logo=docsdotrs&label=docs.rs)](https://docs.rs/laravel-rust-oidc) [![PHP parity: full](https://img.shields.io/badge/parity-full%20%C2%B7%2024%20fixtures-brightgreen?style=flat&logo=php)](#php-parity) [![MSRV 1.99](https://img.shields.io/badge/MSRV-1.99-blue?style=flat&logo=rust)](#compatibility) [![Licence: MIT](https://img.shields.io/badge/licence-MIT-blue?style=flat)](LICENSE) [![Discord](https://img.shields.io/badge/community-Discord-5865F2?style=flat&logo=discord)](https://bowerbird.si/community)
 <!-- /kit:badges -->
 
 Rust port of [`kovah/laravel-socialite-oidc`](https://github.com/Kovah/laravel-socialite-oidc): OpenID Connect 1.0 client, discovery, PKCE (`S256`), JWKS caching, and strict JWT signature verification for Laravel for Rust.
 
 It aims to produce the same behaviour as the PHP package on Laravel for Rust, with mandatory cryptographic verification, and is tested against fixtures that PHP itself generates.
 
-**Status:** `0.3.0` (`alpha`).
+**Status:** `alpha`.
 
 ## Quick start
 
 ```toml
 [dependencies]
-laravel-rust-oidc = "0.4"
+laravel-rust-oidc = "0.5"
 ```
 
 ```rust
@@ -88,7 +88,7 @@ Every deliberate difference from `kovah/laravel-socialite-oidc` is listed here a
 - **Token endpoint authentication default (`token-exchange`):** Defaults to RFC 6749 §2.3.1 `client_secret_basic` (matching BookStack) and supports `client_secret_post` via `TokenEndpointAuthMethod::ClientSecretPost` or `OIDC_TOKEN_AUTH_METHOD=client_secret_post`.
 - **Reserved authorization and logout parameters (`reserved-authorization-parameters`):** Refuses extra parameters or existing endpoint query parameters named `client_id`, `redirect_uri`, `scope`, `response_type`, `state`, `nonce`, `code_challenge`, or `code_challenge_method` (and managed logout parameter names on `end_session_endpoint`), so they cannot switch off PKCE or duplicate protocol fields.
 - **Bearer header for UserInfo (`userinfo-fallback-and-bearer-auth`):** Sends `Authorization: Bearer <access_token>` per RFC 6750 §2.1, requires `application/json` (or `+json`) or signed `application/jwt` content types, enforces `userinfo.sub == id_token.sub` per OIDC Core §5.3.4, merges UserInfo into verified ID token claims while keeping protocol claims, and clears any carried-over `email_verified` flag whenever UserInfo changes `email` without supplying a new verification status.
-- **Laravel for Rust adapter (`laravel-service-provider-and-config`):** Provides `OidcConfig` (`#[derive(Section)]`) and `OidcServiceProvider` for Laravel for Rust `0.3`, returning explicit `AuthorizationState` values for the application to store in its session. A saved state without the PKCE verifier fails with `InvalidState` before the token request.
+- **Laravel for Rust adapter (`laravel-service-provider-and-config`):** Provides `OidcConfig` (`#[derive(Section)]`) and `OidcServiceProvider` for Laravel for Rust `0.5`, returning explicit `AuthorizationState` values for the application to store in its session. A saved state without the PKCE verifier fails with `InvalidState` before the token request.
 
 ## Installation and configuration
 
@@ -103,7 +103,7 @@ and configure `APPLE_CLIENT_IDS` to share an Apple JWKS cache across requests.
 
 ```toml
 [dependencies]
-laravel-rust-oidc = { version = "0.4", features = ["apple"] }
+laravel-rust-oidc = { version = "0.5", features = ["apple"] }
 ```
 
 See the [Sign in with Apple guide](docs/apple.md) for signing, session nonce verification, and
@@ -115,7 +115,7 @@ offline verification.
 | Crate | Framework | Lowest supported | Latest tested | MSRV |
 | --- | --- | --- | --- | --- |
 | `laravel-rust-oidc-core` | none | — | — | 1.99 |
-| `laravel-rust-oidc` | `laravel-rust` 0.4 | 0.4.0 | 0.4.0 | 1.99 |
+| `laravel-rust-oidc` | `laravel-rust` 0.5 | 0.5.0 | 0.5.0 | 1.99 |
 <!-- /kit:compatibility -->
 
 <!-- kit:counts -->
