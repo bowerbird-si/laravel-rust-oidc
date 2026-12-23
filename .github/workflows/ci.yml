@@ -16,4 +16,4 @@ concurrency:
 
 jobs:
   kit:
-    uses: bowerbird-si/package-kit/.github/workflows/package.yml@8b416dfc6a2a946a566c0adb7120f54e441435e9 # kit-v0.3.21
+    uses: bowerbird-si/package-kit/.github/workflows/package.yml@6aa6f9934da10a61a5b448ea89f2edb409e0c0c2 # kit-v0.3.31
