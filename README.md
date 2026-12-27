@@ -14,7 +14,7 @@ It aims to produce the same behaviour as the PHP package on Laravel for Rust, wi
 
 ```toml
 [dependencies]
-laravel-rust-oidc = "0.5"
+laravel-rust-oidc = "0.6"
 ```
 
 ```rust
@@ -88,7 +88,7 @@ Every deliberate difference from `kovah/laravel-socialite-oidc` is listed here a
 - **Token endpoint authentication default (`token-exchange`):** Defaults to RFC 6749 §2.3.1 `client_secret_basic` (matching BookStack) and supports `client_secret_post` via `TokenEndpointAuthMethod::ClientSecretPost` or `OIDC_TOKEN_AUTH_METHOD=client_secret_post`.
 - **Reserved authorization and logout parameters (`reserved-authorization-parameters`):** Refuses extra parameters or existing endpoint query parameters named `client_id`, `redirect_uri`, `scope`, `response_type`, `state`, `nonce`, `code_challenge`, or `code_challenge_method` (and managed logout parameter names on `end_session_endpoint`), so they cannot switch off PKCE or duplicate protocol fields.
 - **Bearer header for UserInfo (`userinfo-fallback-and-bearer-auth`):** Sends `Authorization: Bearer <access_token>` per RFC 6750 §2.1, requires `application/json` (or `+json`) or signed `application/jwt` content types, enforces `userinfo.sub == id_token.sub` per OIDC Core §5.3.4, merges UserInfo into verified ID token claims while keeping protocol claims, and clears any carried-over `email_verified` flag whenever UserInfo changes `email` without supplying a new verification status.
-- **Laravel for Rust adapter (`laravel-service-provider-and-config`):** Provides `OidcConfig` (`#[derive(Section)]`) and `OidcServiceProvider` for Laravel for Rust `0.5`, returning explicit `AuthorizationState` values for the application to store in its session. A saved state without the PKCE verifier fails with `InvalidState` before the token request.
+- **Laravel for Rust adapter (`laravel-service-provider-and-config`):** Provides `OidcConfig` (`#[derive(Section)]`) and `OidcServiceProvider` for Laravel for Rust `0.7`, returning explicit `AuthorizationState` values for the application to store in its session. A saved state without the PKCE verifier fails with `InvalidState` before the token request.
 
 ## Installation and configuration
 
@@ -103,7 +103,7 @@ and configure `APPLE_CLIENT_IDS` to share an Apple JWKS cache across requests.
 
 ```toml
 [dependencies]
-laravel-rust-oidc = { version = "0.5", features = ["apple"] }
+laravel-rust-oidc = { version = "0.6", features = ["apple"] }
 ```
 
 See the [Sign in with Apple guide](docs/apple.md) for signing, session nonce verification, and
@@ -115,7 +115,7 @@ offline verification.
 | Crate | Framework | Lowest supported | Latest tested | MSRV |
 | --- | --- | --- | --- | --- |
 | `laravel-rust-oidc-core` | none | — | — | 1.99 |
-| `laravel-rust-oidc` | `laravel-rust` 0.5 | 0.5.0 | 0.5.0 | 1.99 |
+| `laravel-rust-oidc` | `laravel-rust` 0.7 | 0.7.0 | 0.7.0 | 1.99 |
 <!-- /kit:compatibility -->
 
 <!-- kit:counts -->
